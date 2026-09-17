@@ -63,7 +63,10 @@ return {
   -- just "/". A wedged server passes the readiness probe forever; this one
   -- asks it to transcribe 200ms of silence and restarts it if it cannot.
   -- 0 disables it.
-  whisper_health_every_s = 120,
+  -- 30s, not minutes: a probe costs about 0.05s, so this is a ~0.2% duty
+  -- cycle, and two wedges 90 minutes apart on 2026-09-17 showed that a longer
+  -- interval just means the user finds the wedge before the probe does.
+  whisper_health_every_s = 30,
   whisper_health_timeout_s = 8,
 
   -- Backstop for a run that will never finish, after which the dictation is

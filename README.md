@@ -92,7 +92,7 @@ hung. Two things keep that from being a dead tool:
   * seconds-of-audio`, capped by `whisper_request_timeout_s`: about 10s for a
   normal clip, still 60s for a full-length one.
 * **A health probe checks the path that matters.** Every
-  `whisper_health_every_s` (120s; 0 disables) the server is asked to transcribe
+  `whisper_health_every_s` (30s; 0 disables) the server is asked to transcribe
   200ms of silence. With VAD that round-trips in ~0.05s and returns an empty
   transcript, which counts as a pass -- what is being tested is whether the
   endpoint answers at all. A server that cannot is restarted without waiting for
