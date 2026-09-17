@@ -53,6 +53,18 @@ return {
   -- booted a replacement and re-ran the whole WAV through whisper-cli -- slower
   -- than simply waiting for the answer that was already coming.
   whisper_request_timeout_s = 60,
+  -- The actual budget for a request is base + per_s * seconds-of-audio, capped
+  -- by the ceiling above. Transcription is much faster than realtime, so a
+  -- normal clip gets ~10s and a wedged server falls back to whisper-cli almost
+  -- immediately instead of holding the dictation for a full minute.
+  whisper_request_base_s = 8,
+  whisper_request_per_s = 0.5,
+  -- Periodic check that the server can still answer /inference at all, not
+  -- just "/". A wedged server passes the readiness probe forever; this one
+  -- asks it to transcribe 200ms of silence and restarts it if it cannot.
+  -- 0 disables it.
+  whisper_health_every_s = 120,
+  whisper_health_timeout_s = 8,
 
   -- Backstop for a run that will never finish, after which the dictation is
   -- cancelled and the hotkey works again. Slack on purpose: the legitimate

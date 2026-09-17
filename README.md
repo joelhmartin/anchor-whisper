@@ -76,6 +76,32 @@ which is the failure it exists to prevent. Esc is the answer to "this is taking
 too long"; the watchdog only catches "this is never coming back". Recording
 needs no watchdog: `record_max_s` already caps it.
 
+## When the Whisper server wedges
+
+`whisper-server` can lock up in a way that is invisible to an ordinary check:
+on 2026-09-17 one kept answering `/` with HTTP 200 while `/inference` blocked
+forever, and it ignored `SIGTERM` when it was finally replaced. Readiness is
+probed against `/`, so it looked healthy the whole time while every dictation
+hung. Two things keep that from being a dead tool:
+
+* **The request budget is scaled to the audio.** Transcription runs far faster
+  than realtime (a 59s clip returns in about 1.4s), so a flat 60s timeout meant
+  a wedged server held each dictation for a full minute before the whisper-cli
+  fallback ran -- long enough that the fallback never got used, because people
+  cancel first. The budget is now `whisper_request_base_s + whisper_request_per_s
+  * seconds-of-audio`, capped by `whisper_request_timeout_s`: about 10s for a
+  normal clip, still 60s for a full-length one.
+* **A health probe checks the path that matters.** Every
+  `whisper_health_every_s` (120s; 0 disables) the server is asked to transcribe
+  200ms of silence. With VAD that round-trips in ~0.05s and returns an empty
+  transcript, which counts as a pass -- what is being tested is whether the
+  endpoint answers at all. A server that cannot is restarted without waiting for
+  a dictation to fail against it. Measured recovery: one second from detection to
+  a working replacement.
+
+The probe never runs while a dictation is in progress, or while a replacement
+server is already booting, so it cannot queue ahead of real work.
+
 ## Visualizer and sounds
 
 A tiny opaque black capsule (`hammerspoon/dictate_overlay.lua`, built on

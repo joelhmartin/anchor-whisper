@@ -764,13 +764,32 @@ local function transcribe_cli(wav, on_done, gen)
   end)
 end
 
+-- Budget for one /inference request, scaled to how much audio it carries.
+-- Transcription runs far faster than realtime -- a 59s clip comes back in about
+-- 1.4s -- so the flat 60s budget meant a wedged server held every dictation for
+-- a full minute before the whisper-cli fallback could run. On 2026-09-17 a
+-- server that still answered "/" with 200 but never answered /inference did
+-- exactly that, and the user cancelled at 15-20s every time, so the fallback
+-- that would have rescued the text never once got its chance.
+-- whisper_request_timeout_s stays the ceiling, so a full-length recording is no
+-- worse off than before.
+local function request_timeout_for(wav)
+  local seconds = 0
+  local attrs = hs.fs.attributes(wav)
+  if attrs and attrs.size > 44 then
+    seconds = (attrs.size - 44) / 32000 -- 16 kHz, 16-bit mono
+  end
+  local budget = (cfg.whisper_request_base_s or 8) + (cfg.whisper_request_per_s or 0.5) * seconds
+  return math.min(cfg.whisper_request_timeout_s or 60, budget)
+end
+
 -- Resident-server path: POST the WAV with curl. Falls back to whisper-cli
 -- when the server is not ready or the request fails.
 local function transcribe_server(wav, on_done, gen)
   if gen and gen ~= run_gen then return end
   local done = false
   local target = whisper.active
-  local args = { "-s", "-m", tostring(cfg.whisper_request_timeout_s), "-X", "POST", whisper_url("/inference"),
+  local args = { "-s", "-m", string.format("%.1f", request_timeout_for(wav)), "-X", "POST", whisper_url("/inference"),
     "-F", "file=@" .. wav, "--form-string", "response_format=json", "--form-string", "temperature=0.0" }
   if WHISPER_PROMPT ~= "" then
     args[#args + 1] = "--form-string"; args[#args + 1] = "prompt=" .. WHISPER_PROMPT
@@ -1074,6 +1093,60 @@ else
     end
     return false
   end):start()
+end
+
+-- Server health ---------------------------------------------------------------
+-- A whisper-server can wedge in a way nothing else here notices: on 2026-09-17
+-- one kept answering "/" with 200 while /inference blocked forever, and it
+-- ignored SIGTERM when finally replaced. Readiness is probed against "/", so
+-- the server looked healthy the whole time and every dictation hung.
+--
+-- The only honest check is the path that actually matters, so this asks it to
+-- transcribe a fraction of a second of silence. With VAD that returns almost
+-- immediately and costs nothing; an empty transcript is a pass, because what is
+-- being tested is whether the endpoint answers at all.
+local HEALTH_WAV = hs.fs.temporaryDirectory() .. "dictate-health.wav"
+local health_task = nil
+
+local function write_silent_wav(path, ms)
+  local data = string.rep("\0\0", math.floor(16000 * ms / 1000))
+  local f = io.open(path, "wb")
+  if not f then return false end
+  f:write("RIFF", string.pack("<I4", 36 + #data), "WAVE")
+  f:write("fmt ", string.pack("<I4", 16), string.pack("<I2", 1), string.pack("<I2", 1),
+          string.pack("<I4", 16000), string.pack("<I4", 32000),
+          string.pack("<I2", 2), string.pack("<I2", 16))
+  f:write("data", string.pack("<I4", #data), data)
+  f:close()
+  return true
+end
+
+local function health_probe()
+  -- Never compete with a real dictation, and never probe a server that is
+  -- already being replaced: both would just queue behind the work that matters.
+  if phase ~= "idle" then return end
+  if whisper.pending or not whisper.ready or not whisper.active then return end
+  if health_task and health_task:isRunning() then return end
+  local args = { "-s", "-m", tostring(cfg.whisper_health_timeout_s or 8), "-X", "POST",
+    whisper_url("/inference"), "-F", "file=@" .. HEALTH_WAV,
+    "--form-string", "response_format=json", "--form-string", "temperature=0.0" }
+  health_task = hs.task.new("/usr/bin/curl", function(code, stdout)
+    health_task = nil
+    if code == 0 and core.parse_server_response(stdout) ~= nil then return end
+    -- Deliberately not falling back or retrying: a server that cannot answer a
+    -- fifth of a second of silence is not going to answer a real dictation.
+    log.e(string.format("whisper-server failed its inference health check (curl %s); restarting it",
+      tostring(code)))
+    whisper.ready = false
+    M.restart_whisper()
+  end, args)
+  health_task:setEnvironment(child_env())
+  health_task:start()
+end
+
+if (cfg.whisper_health_every_s or 0) > 0 and write_silent_wav(HEALTH_WAV, 200) then
+  -- Held on the module: an unreferenced timer is collected and stops silently.
+  M._health_timer = hs.timer.doEvery(cfg.whisper_health_every_s, health_probe)
 end
 
 -- Debug entry points for the console ------------------------------------------
