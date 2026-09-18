@@ -76,6 +76,22 @@ which is the failure it exists to prevent. Esc is the answer to "this is taking
 too long"; the watchdog only catches "this is never coming back". Recording
 needs no watchdog: `record_max_s` already caps it.
 
+## Cancelling frees the server, not just the client
+
+`whisper-server` handles one request at a time and has no way to abort one.
+Measured: a 5-second clip sent one second behind a five-minute one took 5.1s
+instead of 0.5s -- it simply waited. Killing our `curl` tells the server
+nothing, so a cancelled dictation keeps being transcribed and the *next*
+dictation queues behind it. That looks like a stall, invites another cancel,
+and the queue grows -- cancelling makes the next attempt worse, which is the
+opposite of what it appears to do.
+
+So a cancel that interrupts a server request replaces the server:
+`restart_whisper()` boots a fresh one on the other port and SIGKILLs the old one
+once it is ready, which is the only way to throw the abandoned work away.
+whisper-cli covers dictations during the couple of seconds the replacement takes
+to load, so cancelling never leaves you worse off than not cancelling.
+
 ## When the Whisper server wedges
 
 `whisper-server` can lock up in a way that is invisible to an ordinary check:

@@ -710,6 +710,15 @@ local inflight = {}
 local function track(t) if t then inflight[t] = true end return t end
 local function untrack(t) if t then inflight[t] = nil end end
 
+-- True while a request is outstanding against the resident server. Cancelling
+-- kills our curl but tells the server nothing: it keeps transcribing audio
+-- nobody wants, and whisper-server serves one request at a time (measured: a
+-- 5s clip sent 1s behind a 5-minute one took 5.1s instead of 0.5s). So the
+-- next dictation queues behind the abandoned job, looks stalled, gets
+-- cancelled too, and the queue grows. cancel() reads this to decide whether
+-- the server has to be replaced to get rid of that work.
+local server_inflight = false
+
 -- gen is the run this transcription belongs to. Checked here, not only at the
 -- end of the pipeline, because transcribe_cli re-enters "processing": a server
 -- request that failed after the user cancelled fell back to the CLI, which put
@@ -802,6 +811,7 @@ local function transcribe_server(wav, on_done, gen)
     if done then return end
     done = true
     untrack(t)
+    server_inflight = false
     -- An abandoned run must not condemn the server either: a request the user
     -- gave up on is no evidence the server is unhealthy.
     if gen and gen ~= run_gen then return end
@@ -820,9 +830,11 @@ local function transcribe_server(wav, on_done, gen)
   end, args)
   t:setEnvironment(child_env())
   track(t)
+  server_inflight = true
   if not t:start() then
     done = true
     untrack(t)
+    server_inflight = false
     transcribe_cli(wav, on_done, gen)
   end
 end
@@ -930,6 +942,18 @@ cancel = function(reason)
   for t in pairs(inflight) do
     if t:isRunning() then t:terminate() end
     inflight[t] = nil
+  end
+  -- Killing curl does not stop the server, which has no cancel API and takes
+  -- one request at a time, so the abandoned transcription would block the next
+  -- dictation. Replace the server instead: restart_whisper boots a fresh one on
+  -- the other port and SIGKILLs this one once it is ready, which is the only way
+  -- to throw that work away. whisper-cli covers dictations until the new server
+  -- is up, so cancelling never leaves the user worse off than not cancelling.
+  if server_inflight then
+    server_inflight = false
+    log.i("cancelled mid-transcription; replacing the server to drop the abandoned job")
+    whisper.ready = false
+    M.restart_whisper()
   end
   overlay.error(reason)  -- red flash, so a cancel is visibly different from a paste
   play_sound("error")
