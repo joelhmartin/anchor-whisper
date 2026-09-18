@@ -3,7 +3,16 @@
 -- microphone level), processing, done, and error without ever taking
 -- keyboard focus.
 --
--- One canvas object is created lazily and reused for the process lifetime.
+-- The canvas is rebuilt at the start of each dictation rather than reused for
+-- the process lifetime. A long-lived hs.canvas can stop being composited while
+-- still insisting it is visible: on 2026-09-17 and again on 2026-09-18 the
+-- object reported isShowing() true, at the right frame, with the right
+-- elements, and a screen capture of that exact rectangle showed nothing there.
+-- Nothing in Lua can detect the state -- isShowing() is the thing that lies --
+-- but deleting the canvas and building a new one restores it immediately,
+-- which was confirmed against a live occurrence. Recreating costs one small
+-- canvas per dictation and removes the only known cause of the pill silently
+-- never appearing.
 -- Every timer (the processing-state ripple ticker and a pending done()/
 -- error() hide) is held in a module local so Hammerspoon's timer GC cannot
 -- silently stop it (see dictate.lua's `later()` for the same concern).
@@ -41,6 +50,13 @@ end
 -- stays a view: it knows a click happened, not what a dictation is.
 function M.on_cancel(fn)
   cancel_cb = fn
+end
+
+-- Drops the canvas so the next ensure_canvas() builds a fresh window. See the
+-- staleness note at the top of the file.
+local function discard_canvas()
+  if canvas then canvas:delete() end
+  canvas = nil
 end
 
 local function ensure_canvas()
@@ -229,6 +245,7 @@ function M.recording()
   if not cfg.enabled then return end
   stop_flash()
   stop_anim()
+  discard_canvas() -- a new dictation always gets a new window; see the top of the file
   reposition()
   state = "recording"
   reset_bars() -- rest at min height until a real level() reading arrives
