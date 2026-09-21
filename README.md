@@ -92,6 +92,39 @@ once it is ready, which is the only way to throw the abandoned work away.
 whisper-cli covers dictations during the couple of seconds the replacement takes
 to load, so cancelling never leaves you worse off than not cancelling.
 
+## Logs, and what happens when transcription fails
+
+Everything is written to `~/.local/share/dictate/logs/dictate.log`, rotated at
+5 MB. `hs.logger` alone only reaches the Hammerspoon console, which is an
+in-memory buffer wiped by every reload -- a week of "it was failing earlier"
+could not be answered because of that. Each finished dictation also gets one
+structured line:
+
+```
+RUN outcome=delivered audio_s=39.4 transcribe_s=1.37 cleanup_s=0.82 chars=290 app=Google Chrome
+```
+
+so `grep RUN` shows timings and outcomes instead of prose to reconstruct.
+
+**There is no whisper-cli fallback.** There used to be, and it was the problem:
+when the resident server broke, the fallback absorbed it silently, nothing
+logged an error, and dictation ran for days on a path that reloads a 1.6 GB
+model per utterance while feeling merely "slow and flaky". A backup that hides
+the failure it is backing up is worse than no backup. A failure is now loud --
+an alert, an `ERROR` line, and an immediate server restart.
+
+Removing the fallback is only safe because **audio is no longer disposable**. A
+cancel or a failed transcription moves the WAV to
+`~/.local/share/dictate/unsent/` instead of deleting it. `dictate.retry_last()`
+(also in the menubar) re-runs the newest one against the current server, and
+`dictate.unsent()` lists what is waiting. The file is consumed once it becomes
+text, and re-filed if it fails again. Giving up on a recording no longer costs
+you the recording.
+
+If cleanup returns an empty answer for a transcript that had speech, the raw
+transcript is pasted instead of nothing -- the audio is already gone by then,
+so an empty result would silently destroy words that were definitely said.
+
 ## When the Whisper server wedges
 
 `whisper-server` can lock up in a way that is invisible to an ordinary check:

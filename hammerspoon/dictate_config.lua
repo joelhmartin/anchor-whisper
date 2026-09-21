@@ -38,7 +38,6 @@ return {
   context = { enabled = true, chars = 200 },
 
   rec_bin = brew_bin("rec"),
-  whisper_bin = brew_bin("whisper-cli"),
   whisper_model = home .. "/.local/share/whisper/ggml-large-v3-turbo.bin",
   -- Silero voice-activity model (setup.sh downloads it). With it, whisper
   -- skips non-speech audio: silence comes back empty instead of as "." or a
@@ -48,11 +47,11 @@ return {
   whisper_server_bin = brew_bin("whisper-server"),
   whisper_port = 18081,            -- loopback only
   whisper_server_boot_s = 30,      -- give up waiting for readiness after this
-  -- curl -m for a single /inference request. Matches transcribe_timeout_s: at
-  -- 10s a long recording made curl exit 28, which marked a healthy server dead,
-  -- booted a replacement and re-ran the whole WAV through whisper-cli -- slower
-  -- than simply waiting for the answer that was already coming.
-  whisper_request_timeout_s = 60,
+  -- Ceiling for one /inference request; the real budget is
+  -- whisper_request_base_s + whisper_request_per_s * seconds-of-audio. There is
+  -- no whisper-cli fallback any more, so this must comfortably cover the
+  -- longest legitimate recording rather than racing it.
+  whisper_request_timeout_s = 300,
   -- The actual budget for a request is base + per_s * seconds-of-audio, capped
   -- by the ceiling above. Transcription is much faster than realtime, so a
   -- normal clip gets ~10s and a wedged server falls back to whisper-cli almost
@@ -71,7 +70,7 @@ return {
 
   -- Backstop for a run that will never finish, after which the dictation is
   -- cancelled and the hotkey works again. Slack on purpose: the legitimate
-  -- worst case is whisper_request_timeout_s + transcribe_timeout_s +
+  -- worst case is whisper_request_timeout_s +
   -- cleanup.timeout_s (~130s above), and a tighter value would abort healthy
   -- long jobs. Press Esc when you simply do not want to wait.
   stuck_timeout_s = 180,
@@ -81,8 +80,10 @@ return {
   work_dir = home .. "/.local/share/dictate/work", -- empty dir so no CLAUDE.md is picked up
 
   request_timeout_s = 10,
-  record_max_s = 120,        -- a hold longer than this is stopped automatically
-  transcribe_timeout_s = 60, -- whisper-cli is killed after this
+  -- A hold longer than this is stopped automatically. Generous on purpose:
+  -- long unbroken dictation is a normal way to use this, and the old 120s cap
+  -- cut rants off mid-sentence. 30 minutes of 16 kHz mono is about 57 MB.
+  record_max_s = 1800,
   worker_max_requests = 20,
   worker_idle_seconds = 1800,
 

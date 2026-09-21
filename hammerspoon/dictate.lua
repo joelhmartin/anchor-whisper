@@ -6,7 +6,53 @@
 local core = require("dictate_core")
 local paste = require("paste")
 
-local log = hs.logger.new("dictate", "info")
+-- Logging ---------------------------------------------------------------------
+-- hs.logger alone writes to the Hammerspoon console, which is an in-memory
+-- buffer wiped by every reload. A week of "it was failing earlier" could not be
+-- answered because of that, so every line also goes to a file that survives
+-- reloads and reboots. The console stays as the live view; the file is the
+-- record.
+local console_log = hs.logger.new("dictate", "info")
+local LOG_DIR = os.getenv("HOME") .. "/.local/share/dictate/logs"
+local LOG_FILE = LOG_DIR .. "/dictate.log"
+local LOG_MAX_BYTES = 5 * 1024 * 1024
+hs.execute("mkdir -p '" .. LOG_DIR .. "'")
+
+local function log_rotate_if_needed()
+  local attrs = hs.fs.attributes(LOG_FILE)
+  if attrs and attrs.size > LOG_MAX_BYTES then
+    os.remove(LOG_FILE .. ".1")
+    os.rename(LOG_FILE, LOG_FILE .. ".1")
+  end
+end
+
+local function log_write(level, msg)
+  log_rotate_if_needed()
+  local fh = io.open(LOG_FILE, "a")
+  if not fh then return end
+  fh:write(string.format("%s %-5s %s\n", os.date("%Y-%m-%d %H:%M:%S"), level, tostring(msg)))
+  fh:close()
+end
+
+-- Same shape as hs.logger so every existing call site keeps working.
+local log = {
+  i = function(msg) console_log.i(msg); log_write("INFO", msg) end,
+  w = function(msg) console_log.w(msg); log_write("WARN", msg) end,
+  e = function(msg) console_log.e(msg); log_write("ERROR", msg) end,
+  d = function(msg) console_log.d(msg) end, -- debug stays console-only
+}
+
+-- One structured line per dictation, so timings can be grepped and compared
+-- instead of reconstructed from prose. Written by finish paths via log_run().
+local function log_run(fields)
+  local order = { "outcome", "held_s", "audio_s", "transcribe_s", "cleanup_s", "chars", "app", "wav" }
+  local parts = {}
+  for _, k in ipairs(order) do
+    local v = fields[k]
+    if v ~= nil then parts[#parts + 1] = k .. "=" .. tostring(v) end
+  end
+  log_write("RUN", table.concat(parts, " "))
+end
 
 -- ~/.hammerspoon holds symlinks into the repo; hs.fs.pathToAbsolute resolves
 -- them to the repo's hammerspoon/ directory. Computed once: used below for
@@ -567,11 +613,10 @@ local cancel_hotkey
 
 -- Fires only when a run will never finish on its own. It is deliberately
 -- slack: the legitimate worst case chains the timeouts below it -- a
--- whisper-server request that burns whisper_request_timeout_s, the whisper-cli
--- fallback that burns transcribe_timeout_s, then cleanup.timeout_s, about 130s
--- with the shipped values. A tighter watchdog would kill healthy long jobs,
--- which is the failure it is meant to prevent. Impatience is Esc's job, not
--- this timer's.
+-- whisper-server request bounded by whisper_request_timeout_s, then
+-- cleanup.timeout_s. A tighter watchdog would kill healthy long jobs, which is
+-- the failure it is meant to prevent. Impatience is Esc's job, not this
+-- timer's.
 local stuck_timer = nil
 
 local function set_phase(p)
@@ -609,6 +654,7 @@ if menubar then
       { title = "Dictation: " .. phase .. " (" .. cleanup_label() .. ")", disabled = true },
       { title = "-" },
       { title = "Cancel dictation", fn = function() cancel("menu") end, disabled = (phase == "idle") },
+      { title = "Retry last unsent recording", fn = function() alert(M.retry_last()) end },
       { title = "Restart Claude worker", fn = M.restart_worker },
       { title = "Restart Whisper server", fn = M.restart_whisper },
       { title = "Reload Hammerspoon config", fn = hs.reload },
@@ -631,6 +677,10 @@ local insert_ctx = nil
 -- abandoned run cannot paste into the document minutes later. rec_seq cannot
 -- serve here: it is declared with the recording state, below deliver().
 local run_gen = 0
+
+-- Timings for the dictation in flight, handed from transcription to the
+-- delivery path so one line can report the whole run.
+local run_stats = {}
 
 local function capture_context()
   insert_ctx = nil
@@ -674,6 +724,16 @@ local function deliver(text, skip_done, gen)
   if not skip_done then
     overlay.done() -- before finish() so the check-mark actually shows
   end
+  local app = hs.application.frontmostApplication()
+  log_run({
+    outcome = skip_done and "delivered-raw" or "delivered",
+    audio_s = run_stats.audio_s and string.format("%.1f", run_stats.audio_s),
+    transcribe_s = run_stats.transcribe_s and string.format("%.2f", run_stats.transcribe_s),
+    cleanup_s = run_stats.cleanup_s and string.format("%.2f", run_stats.cleanup_s),
+    chars = #final,
+    app = app and app:name() or "?",
+  })
+  run_stats = {}
   finish()
 end
 
@@ -684,12 +744,21 @@ end
 local function clean_and_paste(raw, gen)
   gen = gen or run_gen
   set_phase("processing")
+  local cleanup_started = hs.timer.secondsSinceEpoch()
   M.clean(core.build_user_message(raw, insert_ctx), function(ok, result)
+    run_stats.cleanup_s = hs.timer.secondsSinceEpoch() - cleanup_started
     if gen ~= run_gen then return end -- cancelled while the model was thinking
     if ok then
-      -- The transcript had speech (run_pipeline gated it), so an empty answer
-      -- is the model dropping everything. Leave a trace; nothing is pasted.
-      if result == "" then log.w("cleanup returned nothing for a " .. #raw .. "-char transcript") end
+      -- The transcript had speech (run_pipeline gated it), so an empty answer is
+      -- the model dropping everything. Paste the raw transcript rather than
+      -- nothing: by this point the audio has already been deleted, so returning
+      -- empty here silently destroys words the user definitely said. Seen for
+      -- real on 2026-09-21 -- 290 characters transcribed, nothing delivered.
+      if result == "" then
+        log.w(string.format("cleanup returned nothing for a %d-char transcript; pasting it raw", #raw))
+        deliver(raw, false, gen)
+        return
+      end
       deliver(result, false, gen)
     else
       log.w("cleanup failed (" .. tostring(result) .. "); pasting raw text")
@@ -703,9 +772,37 @@ end
 
 -- Transcription ----------------------------------------------------------------
 
--- curl/whisper-cli tasks currently running. Without this, cancelling left the
--- work burning CPU to produce a result nobody would read -- which on a loaded
--- machine is exactly what makes the next dictation stall.
+-- Audio is never thrown away while it still might be wanted. Until 2026-09-21 a
+-- cancel or a failed transcription deleted the WAV, so a long recording could be
+-- lost outright. Anything that did not make it to text is moved here instead and
+-- can be re-run with dictate.retry_last().
+local UNSENT_DIR = os.getenv("HOME") .. "/.local/share/dictate/unsent"
+hs.execute("mkdir -p '" .. UNSENT_DIR .. "'")
+local last_unsent = nil
+
+local function wav_seconds(path)
+  local attrs = path and hs.fs.attributes(path)
+  if not attrs or attrs.size <= 44 then return 0 end
+  return (attrs.size - 44) / 32000 -- 16 kHz, 16-bit mono
+end
+
+-- Returns the kept path, or nil when there was no audio worth keeping.
+local function preserve_wav(path, why)
+  if not path then return nil end
+  if wav_seconds(path) < 0.3 then os.remove(path) return nil end
+  local dest = string.format("%s/%s.wav", UNSENT_DIR, os.date("%Y%m%d-%H%M%S"))
+  local ok = os.rename(path, dest)
+  if not ok then -- different filesystem: copy, then drop the original
+    hs.execute(string.format("cp '%s' '%s'", path, dest))
+    os.remove(path)
+  end
+  last_unsent = dest
+  log.w(string.format("recording kept at %s (%s); dictate.retry_last() re-runs it", dest, why))
+  return dest
+end
+
+-- curl tasks currently running, so cancel() can stop the work and not just
+-- ignore its result.
 local inflight = {}
 local function track(t) if t then inflight[t] = true end return t end
 local function untrack(t) if t then inflight[t] = nil end end
@@ -719,114 +816,64 @@ local function untrack(t) if t then inflight[t] = nil end end
 -- the server has to be replaced to get rid of that work.
 local server_inflight = false
 
--- gen is the run this transcription belongs to. Checked here, not only at the
--- end of the pipeline, because transcribe_cli re-enters "processing": a server
--- request that failed after the user cancelled fell back to the CLI, which put
--- the phase back and re-showed the pill. Three failed requests re-opened it
--- three times.
-local function transcribe_cli(wav, on_done, gen)
-  if gen and gen ~= run_gen then return end
-  set_phase("processing")
-  local args = whisper_model_args()
-  for _, a in ipairs({ "-f", wav, "-np" }) do args[#args + 1] = a end
-  if WHISPER_PROMPT ~= "" then
-    args[#args + 1] = "--prompt"; args[#args + 1] = WHISPER_PROMPT
-  end
-  local done = false
-  local t
-  t = hs.task.new(cfg.whisper_bin, function(code, stdout, stderr)
-    if done then return end
-    done = true
-    untrack(t)
-    if gen and gen ~= run_gen then return end
-    if code ~= 0 then
-      log.e("whisper-cli failed: " .. (stderr or ""):sub(1, 400))
-      alert("Transcription failed. See Hammerspoon console.")
-      overlay.error("Transcription failed")
-      play_sound("error")
-      on_done(nil)
-      return
-    end
-    log.i("transcribed via cli")
-    on_done(core.parse_whisper(stdout))
-  end, args)
-  t:setEnvironment(child_env())
-  track(t)
-  if not t:start() then
-    done = true
-    untrack(t)
-    alert("Could not start whisper-cli at " .. cfg.whisper_bin)
-    on_done(nil)
-    return
-  end
-  later(cfg.transcribe_timeout_s, function()
-    if done then return end
-    done = true
-    untrack(t)
-    if t:isRunning() then t:terminate() end
-    if gen and gen ~= run_gen then return end
-    log.e("whisper-cli timed out after " .. cfg.transcribe_timeout_s .. "s")
-    alert("Transcription timed out")
-    overlay.error("Transcription timed out")
-    play_sound("error")
-    on_done(nil)
-  end)
-end
-
 -- Budget for one /inference request, scaled to how much audio it carries.
 -- Transcription runs far faster than realtime -- a 59s clip comes back in about
--- 1.4s -- so the flat 60s budget meant a wedged server held every dictation for
--- a full minute before the whisper-cli fallback could run. On 2026-09-17 a
--- server that still answered "/" with 200 but never answered /inference did
--- exactly that, and the user cancelled at 15-20s every time, so the fallback
--- that would have rescued the text never once got its chance.
--- whisper_request_timeout_s stays the ceiling, so a full-length recording is no
--- worse off than before.
+-- 1.4s -- so a flat timeout means a sick server holds a dictation for the whole
+-- of it. whisper_request_timeout_s is the ceiling.
 local function request_timeout_for(wav)
-  local seconds = 0
-  local attrs = hs.fs.attributes(wav)
-  if attrs and attrs.size > 44 then
-    seconds = (attrs.size - 44) / 32000 -- 16 kHz, 16-bit mono
-  end
-  local budget = (cfg.whisper_request_base_s or 8) + (cfg.whisper_request_per_s or 0.5) * seconds
-  return math.min(cfg.whisper_request_timeout_s or 60, budget)
+  local budget = (cfg.whisper_request_base_s or 8)
+    + (cfg.whisper_request_per_s or 0.5) * wav_seconds(wav)
+  return math.min(cfg.whisper_request_timeout_s or 300, budget)
 end
 
--- Resident-server path: POST the WAV with curl. Falls back to whisper-cli
--- when the server is not ready or the request fails.
-local function transcribe_server(wav, on_done, gen)
+-- The resident server is the only transcriber. whisper-cli used to back it up,
+-- and that was the problem: when the server broke, the fallback absorbed it
+-- silently, nothing logged an error, and dictation quietly ran for days on a
+-- path that reloads a 1.6 GB model per utterance. A backup that hides the
+-- failure it is backing up is worse than no backup -- now a failure is loud,
+-- the audio is kept, and the server is replaced.
+local function transcribe(wav, on_done, gen)
   if gen and gen ~= run_gen then return end
-  local done = false
-  local target = whisper.active
-  local args = { "-s", "-m", string.format("%.1f", request_timeout_for(wav)), "-X", "POST", whisper_url("/inference"),
+  set_phase("processing")
+  local started = hs.timer.secondsSinceEpoch()
+
+  if not (whisper.active and whisper.active.task and whisper.active.task:isRunning()) then
+    log.e("no whisper-server to transcribe with; keeping the audio and restarting it")
+    alert("Transcription server down. Recording kept.")
+    M.restart_whisper()
+    on_done(nil, "no-server")
+    return
+  end
+
+  local args = { "-s", "-m", string.format("%.1f", request_timeout_for(wav)), "-X", "POST",
+    whisper_url("/inference"),
     "-F", "file=@" .. wav, "--form-string", "response_format=json", "--form-string", "temperature=0.0" }
   if WHISPER_PROMPT ~= "" then
     args[#args + 1] = "--form-string"; args[#args + 1] = "prompt=" .. WHISPER_PROMPT
   end
-  -- Declared before it is assigned: in `local t = expr`, t is not in scope
-  -- inside expr, so the callback below would capture a nil global instead of
-  -- this task (which is exactly what broke every server-path dictation).
+  local done = false
+  local target = whisper.active
   local t
   t = hs.task.new("/usr/bin/curl", function(code, stdout, stderr)
     if done then return end
     done = true
     untrack(t)
     server_inflight = false
-    -- An abandoned run must not condemn the server either: a request the user
-    -- gave up on is no evidence the server is unhealthy.
     if gen and gen ~= run_gen then return end
     local text = (code == 0) and core.parse_server_response(stdout) or nil
+    local took = hs.timer.secondsSinceEpoch() - started
     if text == nil then
-      log.w(string.format("whisper-server request failed (code %s); falling back to whisper-cli", tostring(code)))
-      if whisper.active == target then
-        whisper.ready = false
-        M.restart_whisper()
-      end
-      transcribe_cli(wav, on_done, gen)
+      log.e(string.format("whisper-server request failed after %.1fs (curl %s): %s",
+        took, tostring(code), (stderr or ""):sub(1, 200)))
+      alert("Transcription failed. Recording kept.")
+      play_sound("error")
+      overlay.error("Transcription failed")
+      if whisper.active == target then M.restart_whisper() end
+      on_done(nil, "request-failed")
       return
     end
-    log.i("transcribed via server")
-    on_done(text)
+    log.i(string.format("transcribed via server in %.2fs", took))
+    on_done(text, nil, took)
   end, args)
   t:setEnvironment(child_env())
   track(t)
@@ -835,31 +882,34 @@ local function transcribe_server(wav, on_done, gen)
     done = true
     untrack(t)
     server_inflight = false
-    transcribe_cli(wav, on_done, gen)
-  end
-end
-
-local function transcribe(wav, on_done, gen)
-  if gen and gen ~= run_gen then return end
-  set_phase("processing")
-  if whisper.ready then
-    transcribe_server(wav, on_done, gen)
-  else
-    transcribe_cli(wav, on_done, gen)
+    log.e("could not start curl for the transcription request")
+    on_done(nil, "curl-start-failed")
   end
 end
 
 local function run_pipeline(wav)
   local gen = run_gen
-  transcribe(wav, function(text)
-    os.remove(wav)
+  local audio_s = wav_seconds(wav)
+  transcribe(wav, function(text, err, took)
     if gen ~= run_gen then return end -- cancelled while whisper was working
-    if not core.has_speech(text) then
-      if text then log.i("nothing transcribed") end
+    if err then
+      -- The recording outlives the failure: it is the only copy.
+      local kept = preserve_wav(wav, err)
+      log_run({ outcome = err, audio_s = string.format("%.1f", audio_s), wav = kept })
       finish()
       return
     end
+    if not core.has_speech(text) then
+      log.i("nothing transcribed")
+      log_run({ outcome = "no-speech", audio_s = string.format("%.1f", audio_s),
+                transcribe_s = took and string.format("%.2f", took) })
+      os.remove(wav)
+      finish()
+      return
+    end
+    os.remove(wav) -- transcribed: the text is now the artefact worth keeping
     log.i("transcript: " .. #text .. " chars")
+    run_stats = { audio_s = audio_s, transcribe_s = took }
     clean_and_paste(text, gen)
   end, gen)
 end
@@ -936,7 +986,13 @@ cancel = function(reason)
     if recorder:isRunning() then recorder:terminate() end
     recorder = nil
   end
-  if wav_path then os.remove(wav_path); wav_path = nil end
+  -- The recording is the one thing that cannot be regenerated, so a cancel
+  -- files it instead of deleting it. Nothing was lost by giving up.
+  if wav_path then
+    local kept = preserve_wav(wav_path, "cancelled")
+    if kept then log_run({ outcome = "cancelled", wav = kept }) end
+    wav_path = nil
+  end
   -- Stop the work itself, not just its result. On a loaded machine an
   -- abandoned whisper run competes with the next dictation for the CPU.
   for t in pairs(inflight) do
@@ -1149,14 +1205,24 @@ local function health_probe()
   -- Never compete with a real dictation, and never probe a server that is
   -- already being replaced: both would just queue behind the work that matters.
   if phase ~= "idle" then return end
-  if whisper.pending or not whisper.ready or not whisper.active then return end
+  -- Deliberately NOT gated on whisper.ready. On 2026-09-21 the state was found
+  -- at ready=false with pending=nil and a perfectly healthy server running:
+  -- unrecoverable, because only adopt() sets ready=true and it only runs for a
+  -- pending server. Probing regardless makes this the path that heals it.
+  if whisper.pending or not whisper.active then return end
   if health_task and health_task:isRunning() then return end
   local args = { "-s", "-m", tostring(cfg.whisper_health_timeout_s or 8), "-X", "POST",
     whisper_url("/inference"), "-F", "file=@" .. HEALTH_WAV,
     "--form-string", "response_format=json", "--form-string", "temperature=0.0" }
   health_task = hs.task.new("/usr/bin/curl", function(code, stdout)
     health_task = nil
-    if code == 0 and core.parse_server_response(stdout) ~= nil then return end
+    if code == 0 and core.parse_server_response(stdout) ~= nil then
+      if not whisper.ready then
+        log.w("whisper-server answers again; clearing the stale not-ready flag")
+        whisper.ready = true
+      end
+      return
+    end
     -- Deliberately not falling back or retrying: a server that cannot answer a
     -- fifth of a second of silence is not going to answer a real dictation.
     log.e(string.format("whisper-server failed its inference health check (curl %s); restarting it",
@@ -1165,12 +1231,58 @@ local function health_probe()
     M.restart_whisper()
   end, args)
   health_task:setEnvironment(child_env())
+  if phase ~= "idle" or server_inflight then health_task = nil return end
   health_task:start()
 end
 
 if (cfg.whisper_health_every_s or 0) > 0 and write_silent_wav(HEALTH_WAV, 200) then
   -- Held on the module: an unreferenced timer is collected and stops silently.
   M._health_timer = hs.timer.doEvery(cfg.whisper_health_every_s, health_probe)
+end
+
+-- Recovering a recording that never became text ------------------------------
+
+-- Newest file in the unsent directory, so a retry still works after a reload
+-- has cleared last_unsent.
+local function newest_unsent()
+  if last_unsent and hs.fs.attributes(last_unsent) then return last_unsent end
+  local newest, newest_at = nil, 0
+  for file in hs.fs.dir(UNSENT_DIR) do
+    if file:sub(-4) == ".wav" then
+      local full = UNSENT_DIR .. "/" .. file
+      local attrs = hs.fs.attributes(full)
+      if attrs and attrs.modification > newest_at then newest, newest_at = full, attrs.modification end
+    end
+  end
+  return newest
+end
+
+-- Re-runs the most recent recording that did not make it to text. The file is
+-- consumed on success and re-filed on another failure, so this is safe to call
+-- repeatedly.
+function M.retry_last()
+  if phase ~= "idle" then return "busy: " .. phase end
+  local path = newest_unsent()
+  if not path then return "nothing to retry" end
+  log.i(string.format("retrying %s (%.1fs of audio)", path, wav_seconds(path)))
+  capture_context()
+  run_gen = run_gen + 1
+  last_unsent = nil
+  run_pipeline(path)
+  return "retrying " .. path
+end
+
+-- Lists what is waiting, newest first, for the console.
+function M.unsent()
+  local rows = {}
+  for file in hs.fs.dir(UNSENT_DIR) do
+    if file:sub(-4) == ".wav" then
+      local full = UNSENT_DIR .. "/" .. file
+      rows[#rows + 1] = string.format("%s  %.1fs", full, wav_seconds(full))
+    end
+  end
+  table.sort(rows)
+  return table.concat(rows, "\n")
 end
 
 -- Debug entry points for the console ------------------------------------------
@@ -1188,10 +1300,20 @@ function M.debug_run(wav)
   -- without this a cancel mid-transcribe still pasted, and the continuation
   -- re-entered processing and re-armed the stuck watchdog.
   local gen = run_gen
-  transcribe(wav, function(text)
+  local audio_s = wav_seconds(wav)
+  -- Unlike run_pipeline this never deletes or files the WAV: the caller passes
+  -- a fixture or a kept recording it still wants afterwards.
+  transcribe(wav, function(text, err, took)
     if gen ~= run_gen then return end
+    if err then
+      print("transcription failed: " .. tostring(err))
+      log_run({ outcome = err, audio_s = string.format("%.1f", audio_s) })
+      finish()
+      return
+    end
     print("transcript: " .. tostring(text))
     if not core.has_speech(text) then finish() return end
+    run_stats = { audio_s = audio_s, transcribe_s = took }
     clean_and_paste(text, gen)
   end, gen)
 end
@@ -1222,7 +1344,7 @@ function M.debug_transcribe(wav, out_path)
 end
 
 local startup_problems = {}
-for _, p in ipairs({ cfg.rec_bin, cfg.whisper_bin, cfg.whisper_server_bin, cfg.claude_bin, cfg.whisper_model }) do
+for _, p in ipairs({ cfg.rec_bin, cfg.whisper_server_bin, cfg.claude_bin, cfg.whisper_model }) do
   if not hs.fs.attributes(p) then startup_problems[#startup_problems + 1] = p end
 end
 if #startup_problems > 0 then
