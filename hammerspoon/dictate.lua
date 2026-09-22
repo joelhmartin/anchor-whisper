@@ -42,6 +42,15 @@ local log = {
   d = function(msg) console_log.d(msg) end, -- debug stays console-only
 }
 
+-- Child stderr is multi-line and chatty (whisper-server alone emits a dozen
+-- ggml/metal banner lines at every start), which buried the real entries: 184
+-- of the first 630 lines in the log were continuation junk. Collapsed to one
+-- line so every record stays greppable.
+local function oneline(text, limit)
+  if not text or text == "" then return "" end
+  return (text:gsub("%s+", " "):gsub("^%s+", ""):sub(1, limit or 160))
+end
+
 -- One structured line per dictation, so timings can be grepped and compared
 -- instead of reconstructed from prose. Written by finish paths via log_run().
 local function log_run(fields)
@@ -250,7 +259,7 @@ end
 local function on_worker_exit(w, code, _, stderr)
   if w.pending then fail_pending(w, "exited") end
   if w ~= worker and w ~= pending_worker then return end -- retired worker; nothing to do
-  log.w(string.format("worker gen %d exited (code %s): %s", w.gen, tostring(code), (stderr or ""):sub(1, 300)))
+  log.w(string.format("worker gen %d exited (code %s): %s", w.gen, tostring(code), oneline(stderr, 160)))
   if w == worker then worker = nil end
   if w == pending_worker then pending_worker = nil end
   schedule_respawn(w.on_ready)
@@ -556,7 +565,7 @@ start_server = function(port)
   local args = whisper_model_args()
   for _, a in ipairs({ "--host", "127.0.0.1", "--port", tostring(port) }) do args[#args + 1] = a end
   entry.task = hs.task.new(cfg.whisper_server_bin, function(code, _, stderr)
-    log.w(string.format("whisper-server (port %d) exited (code %s): %s", port, tostring(code), (stderr or ""):sub(1, 300)))
+    log.w(string.format("whisper-server (port %d) exited (code %s): %s", port, tostring(code), oneline(stderr, 160)))
     local was_pending = (whisper.pending == entry)
     if was_pending then whisper.pending = nil end
     if whisper.active ~= entry then
@@ -864,7 +873,7 @@ local function transcribe(wav, on_done, gen)
     local took = hs.timer.secondsSinceEpoch() - started
     if text == nil then
       log.e(string.format("whisper-server request failed after %.1fs (curl %s): %s",
-        took, tostring(code), (stderr or ""):sub(1, 200)))
+        took, tostring(code), oneline(stderr, 160)))
       alert("Transcription failed. Recording kept.")
       play_sound("error")
       overlay.error("Transcription failed")
@@ -1041,7 +1050,7 @@ local function on_record_exit(seq, code, _, stderr)
     return
   end
   if not path or not wav_has_audio(path) then
-    log.e(string.format("rec produced no audio (code %s): %s", tostring(code), (stderr or ""):sub(1, 300)))
+    log.e(string.format("rec produced no audio (code %s): %s", tostring(code), oneline(stderr, 160)))
     alert("Recording failed. Check Hammerspoon's microphone permission.")
     overlay.error("Recording failed")
     play_sound("error")
@@ -1185,7 +1194,17 @@ end
 -- transcribe a fraction of a second of silence. With VAD that returns almost
 -- immediately and costs nothing; an empty transcript is a pass, because what is
 -- being tested is whether the endpoint answers at all.
-local HEALTH_WAV = hs.fs.temporaryDirectory() .. "dictate-health.wav"
+-- The probe clip must contain real speech. A silent one is useless here: VAD
+-- short-circuits it, so the request returns in ~0.03s against ~0.50s for real
+-- audio and the 1.6 GB decoder is never touched. That blinded the check twice
+-- over -- a server whose decoder was unwell passed happily, and the decoder's
+-- pages were left cold between dictations, so under this machine's memory
+-- pressure they were evicted and the next real dictation had to fault them
+-- back from disk. That is what the 30-minute failure clock in the log was:
+-- 0.6s transcriptions turning into 16s timeouts.
+local SILENT_WAV = hs.fs.temporaryDirectory() .. "dictate-health.wav"
+local SPEECH_WAV = module_dir and hs.fs.pathToAbsolute(module_dir .. "/../tests/fixtures/sample.wav")
+local HEALTH_WAV = SPEECH_WAV or SILENT_WAV
 local health_task = nil
 
 local function write_silent_wav(path, ms)
@@ -1216,17 +1235,22 @@ local function health_probe()
     "--form-string", "response_format=json", "--form-string", "temperature=0.0" }
   health_task = hs.task.new("/usr/bin/curl", function(code, stdout)
     health_task = nil
-    if code == 0 and core.parse_server_response(stdout) ~= nil then
+    local answer = (code == 0) and core.parse_server_response(stdout) or nil
+    -- Against a speech clip an empty answer means the decoder produced nothing,
+    -- which is a failure. Against the silence fallback any valid reply passes,
+    -- because silence is supposed to come back empty.
+    local healthy = answer ~= nil and (HEALTH_WAV == SILENT_WAV or answer ~= "")
+    if healthy then
       if not whisper.ready then
         log.w("whisper-server answers again; clearing the stale not-ready flag")
         whisper.ready = true
       end
       return
     end
-    -- Deliberately not falling back or retrying: a server that cannot answer a
-    -- fifth of a second of silence is not going to answer a real dictation.
-    log.e(string.format("whisper-server failed its inference health check (curl %s); restarting it",
-      tostring(code)))
+    -- Deliberately not retrying: a server that cannot transcribe a known clip
+    -- is not going to manage a real dictation.
+    log.e(string.format("whisper-server failed its inference health check (curl %s, answer %s); restarting it",
+      tostring(code), answer and ("\"" .. answer:sub(1, 40) .. "\"") or "none"))
     whisper.ready = false
     M.restart_whisper()
   end, args)
@@ -1235,7 +1259,12 @@ local function health_probe()
   health_task:start()
 end
 
-if (cfg.whisper_health_every_s or 0) > 0 and write_silent_wav(HEALTH_WAV, 200) then
+if not SPEECH_WAV then
+  log.w("no speech fixture for the health probe; falling back to silence, which "
+    .. "cannot detect a sick decoder (see the note above HEALTH_WAV)")
+  write_silent_wav(SILENT_WAV, 200)
+end
+if (cfg.whisper_health_every_s or 0) > 0 and hs.fs.attributes(HEALTH_WAV) then
   -- Held on the module: an unreferenced timer is collected and stops silently.
   M._health_timer = hs.timer.doEvery(cfg.whisper_health_every_s, health_probe)
 end

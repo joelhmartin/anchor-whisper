@@ -65,7 +65,11 @@ return {
   -- 30s, not minutes: a probe costs about 0.05s, so this is a ~0.2% duty
   -- cycle, and two wedges 90 minutes apart on 2026-09-17 showed that a longer
   -- interval just means the user finds the wedge before the probe does.
-  whisper_health_every_s = 30,
+  -- The probe transcribes a real speech clip (~0.5s of work), so it doubles as
+  -- the thing that keeps the decoder's pages resident between dictations. 60s
+  -- is a ~0.8% duty cycle and comfortably inside the window in which those
+  -- pages were being evicted.
+  whisper_health_every_s = 60,
   whisper_health_timeout_s = 8,
 
   -- Backstop for a run that will never finish, after which the dictation is
