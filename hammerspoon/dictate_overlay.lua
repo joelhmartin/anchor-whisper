@@ -59,28 +59,37 @@ local function discard_canvas()
   canvas = nil
 end
 
+-- Every canvas this module puts on screen is built here: same window level,
+-- behaviour, alpha and click plumbing for the pill and the failure panel, so a
+-- fix to one cannot silently miss the other. on_click receives canvas-relative
+-- coordinates for hit-testing.
+local function new_overlay_canvas(w, h, on_click)
+  local c = hs.canvas.new({ x = 0, y = 0, w = w, h = h })
+  c:level(hs.canvas.windowLevels.overlay) -- draws above the Dock
+  c:behavior({ "canJoinAllSpaces", "stationary" })
+  c:clickActivating(false) -- a click must not pull focus out of the user's app
+  c:alpha(0.95)
+  c:canvasMouseEvents(true, false, false, false)
+  c:mouseCallback(function(_, message, _, x, y)
+    if message == "mouseDown" and on_click then on_click(x, y) end
+  end)
+  return c
+end
+
 local function ensure_canvas()
   if canvas then return canvas end
-  canvas = hs.canvas.new({ x = 0, y = 0, w = cfg.width, h = cfg.height })
-  canvas:level(hs.canvas.windowLevels.overlay) -- draws above the Dock
-  canvas:behavior({ "canJoinAllSpaces", "stationary" })
-  canvas:clickActivating(false) -- a click must not pull focus out of the user's app
-  canvas:alpha(0.95)
-  -- Whole-canvas events rather than per-element tracking: the pill is 60x26,
-  -- so a literal 10px glyph would be a poor target. Hovering anywhere over it
-  -- shows the X and clicking anywhere cancels.
-  -- Only mouseDown is taken from the event system. Hover is decided by testing
-  -- the pointer against the frame on each redraw instead of by an enterExit
-  -- tracking area: the tracking area does not fire for synthetic moves, which
-  -- makes it untestable, and a missed mouseExit would strand the X on screen.
-  -- The pill already redraws at cfg.fps while recording or processing, so
-  -- polling costs one point comparison per frame and cannot desync.
-  canvas:canvasMouseEvents(true, false, false, false)
-  canvas:mouseCallback(function(_, message)
+  canvas = new_overlay_canvas(cfg.width, cfg.height, function()
     -- Only while a dictation is actually running: during a done/error flash
     -- state is nil and there is nothing left to cancel.
-    if message == "mouseDown" and state and cancel_cb then cancel_cb() end
+    if state and cancel_cb then cancel_cb() end
   end)
+  -- Whole-canvas events rather than per-element tracking: the pill is 60x26, so
+  -- a literal 10px glyph would be a poor target. Hovering anywhere over it shows
+  -- the X and clicking anywhere cancels. Hover is decided by testing the pointer
+  -- against the frame on each redraw rather than by an enterExit tracking area:
+  -- the tracking area does not fire for synthetic moves, which makes it
+  -- untestable, and a missed mouseExit would strand the X on screen. The pill
+  -- already redraws at cfg.fps, so polling costs one comparison per frame.
   return canvas
 end
 
@@ -347,6 +356,78 @@ function M.error(_msg)
     flashing = false
     flashTimer = nil
     end_flash()
+  end)
+end
+
+-- Failure panel ---------------------------------------------------------------
+-- The one place this overlay shows words. Everywhere else an hs.alert carries
+-- them, but a failed transcription is exactly when the option has to be visible
+-- rather than discovered in a menu: the recording is sitting on disk and one
+-- click re-runs it. Sits above the pill and never covers it.
+local FAIL_W, FAIL_H, FAIL_GAP = 220, 52, 6
+local failCanvas = nil
+local failTimer = nil
+local retry_cb = nil
+
+-- Registers what "Retry?" does. Same shape as M.on_cancel: this module reports
+-- the click and knows nothing about transcription.
+function M.on_retry(fn)
+  retry_cb = fn
+end
+
+function M.dismiss_failure()
+  if failTimer then failTimer:stop(); failTimer = nil end
+  if failCanvas then failCanvas:delete(); failCanvas = nil end
+end
+
+-- msg is the headline; retryable false drops the "Retry?" line, for a failure
+-- with no recording worth re-running.
+function M.failed(msg, retryable)
+  if not cfg.enabled then return end
+  M.dismiss_failure() -- rebuild every time: a long-lived canvas can go stale
+  local screen = hs.mouse.getCurrentScreen() or hs.screen.mainScreen()
+  if not screen then return end
+  local full = screen:fullFrame()
+  local pill_top = full.y + full.h - cfg.height - cfg.bottom_margin
+
+  failCanvas = new_overlay_canvas(FAIL_W, FAIL_H, function(_, y)
+    -- Bottom half is the button, top half dismisses. Halves rather than a
+    -- tight glyph box, for the same reason the whole pill is the cancel target.
+    if retryable and y > FAIL_H / 2 and retry_cb then
+      M.dismiss_failure()
+      retry_cb()
+    else
+      M.dismiss_failure()
+    end
+  end)
+  failCanvas:topLeft({ x = full.x + (full.w - FAIL_W) / 2, y = pill_top - FAIL_H - FAIL_GAP })
+
+  local els = {
+    { type = "rectangle", action = "fill",
+      frame = { x = 0, y = 0, w = FAIL_W, h = FAIL_H },
+      roundedRectRadii = { xRadius = 10, yRadius = 10 },
+      fillColor = { red = 0.02, green = 0.02, blue = 0.02, alpha = 1.0 } },
+    { type = "text", text = msg or "Transcription failed",
+      textSize = 13, textColor = { red = 0.95, green = 0.35, blue = 0.35 },
+      textAlignment = "center",
+      frame = { x = 0, y = 8, w = FAIL_W, h = 18 } },
+  }
+  if retryable then
+    els[#els + 1] = { type = "rectangle", action = "fill",
+      frame = { x = FAIL_W / 2 - 38, y = FAIL_H - 24, w = 76, h = 19 },
+      roundedRectRadii = { xRadius = 9, yRadius = 9 },
+      fillColor = { white = 0.22, alpha = 1.0 } }
+    els[#els + 1] = { type = "text", text = "Retry?",
+      textSize = 12, textColor = { white = 1.0 }, textAlignment = "center",
+      frame = { x = 0, y = FAIL_H - 22, w = FAIL_W, h = 16 } }
+  end
+  failCanvas:replaceElements(els)
+  failCanvas:show()
+
+  -- Never left sitting on screen. Long enough to read and reach for.
+  failTimer = hs.timer.doAfter(cfg.fail_panel_s or 15, function()
+    failTimer = nil
+    M.dismiss_failure()
   end)
 end
 

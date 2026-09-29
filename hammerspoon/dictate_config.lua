@@ -70,6 +70,15 @@ return {
   -- is a ~0.8% duty cycle and comfortably inside the window in which those
   -- pages were being evicted.
   whisper_health_every_s = 60,
+
+  -- Recordings that never became text, kept so they can be retried. Retry is
+  -- only ever wanted for the last failure or two, and a 30-minute recording is
+  -- about 55 MB, so these cap the directory three ways; whichever bites first.
+  unsent_max_files = 5,
+  unsent_max_age_days = 7,
+  unsent_max_mb = 250,
+  -- How long the "Transcription failed / Retry?" panel stays up.
+  fail_panel_s = 15,
   whisper_health_timeout_s = 8,
 
   -- Backstop for a run that will never finish, after which the dictation is

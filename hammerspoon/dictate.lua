@@ -795,6 +795,36 @@ local function wav_seconds(path)
   return (attrs.size - 44) / 32000 -- 16 kHz, 16-bit mono
 end
 
+-- Keeps the directory from becoming a junk drawer. Retry is only ever wanted
+-- for the last failure or two, while a 30-minute recording is about 55 MB, so
+-- all three limits are needed: count for the common case, age for staleness,
+-- bytes so a couple of long rants cannot run away. Whichever bites first wins.
+local function prune_unsent()
+  local files = {}
+  for name in hs.fs.dir(UNSENT_DIR) do
+    if name:sub(-4) == ".wav" then
+      local full = UNSENT_DIR .. "/" .. name
+      local attrs = hs.fs.attributes(full)
+      if attrs then files[#files + 1] = { path = full, at = attrs.modification, size = attrs.size } end
+    end
+  end
+  table.sort(files, function(a, b) return a.at > b.at end) -- newest first
+  local max_files = cfg.unsent_max_files or 5
+  local max_age = (cfg.unsent_max_age_days or 7) * 86400
+  local max_bytes = (cfg.unsent_max_mb or 250) * 1024 * 1024
+  local now, running = os.time(), 0
+  for i, f in ipairs(files) do
+    running = running + f.size
+    local why = (i > max_files and "count")
+      or ((now - f.at) > max_age and "age")
+      or (running > max_bytes and "size")
+    if why then
+      os.remove(f.path)
+      log.i(string.format("pruned %s from unsent (%s limit)", f.path, why))
+    end
+  end
+end
+
 -- Returns the kept path, or nil when there was no audio worth keeping.
 local function preserve_wav(path, why)
   if not path then return nil end
@@ -807,6 +837,7 @@ local function preserve_wav(path, why)
   end
   last_unsent = dest
   log.w(string.format("recording kept at %s (%s); dictate.retry_last() re-runs it", dest, why))
+  prune_unsent()
   return dest
 end
 
@@ -874,9 +905,8 @@ local function transcribe(wav, on_done, gen)
     if text == nil then
       log.e(string.format("whisper-server request failed after %.1fs (curl %s): %s",
         took, tostring(code), oneline(stderr, 160)))
-      alert("Transcription failed. Recording kept.")
       play_sound("error")
-      overlay.error("Transcription failed")
+      overlay.error("Transcription failed") -- red flash; the panel carries the words
       if whisper.active == target then M.restart_whisper() end
       on_done(nil, "request-failed")
       return
@@ -905,6 +935,9 @@ local function run_pipeline(wav)
       -- The recording outlives the failure: it is the only copy.
       local kept = preserve_wav(wav, err)
       log_run({ outcome = err, audio_s = string.format("%.1f", audio_s), wav = kept })
+      -- Offer the retry where the failure happened. Without a kept recording
+      -- there is nothing to re-run, so the panel says so rather than lying.
+      overlay.failed("Transcription failed", kept ~= nil)
       finish()
       return
     end
@@ -1028,6 +1061,12 @@ end
 -- Clicking the pill cancels. Registered rather than reached for, so the overlay
 -- stays a view that reports a click without knowing what a dictation is.
 overlay.on_cancel(function() cancel("pill") end)
+
+-- "Retry?" on the failure panel re-runs the recording that was kept.
+overlay.on_retry(function()
+  local msg = M.retry_last()
+  if msg and msg:match("^nothing") then alert(msg) end
+end)
 
 -- Created disabled: set_phase enables it only while a dictation is running, so
 -- Escape keeps its normal meaning in every app the rest of the time.

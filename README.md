@@ -125,6 +125,18 @@ If cleanup returns an empty answer for a transcript that had speech, the raw
 transcript is pasted instead of nothing -- the audio is already gone by then,
 so an empty result would silently destroy words that were definitely said.
 
+A failure puts a small panel above the pill: **Transcription failed** with a
+**Retry?** button that re-runs the kept recording. Clicking anywhere else on the
+panel dismisses it and it auto-hides after `fail_panel_s` (15s). This is the
+only place the overlay shows words -- everywhere else an `hs.alert` carries them
+-- because a failure is when the option needs to be visible rather than found in
+a menu.
+
+The kept recordings are capped three ways, pruned every time one is filed:
+`unsent_max_files` (5), `unsent_max_age_days` (7) and `unsent_max_mb` (250),
+whichever bites first. Retry is only ever wanted for the last failure or two,
+and a 30-minute recording is about 55 MB, so none of the three alone is enough.
+
 ## When the Whisper server wedges
 
 `whisper-server` can lock up in a way that is invisible to an ordinary check:
