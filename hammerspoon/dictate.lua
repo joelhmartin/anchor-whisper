@@ -810,7 +810,7 @@ local function prune_unsent()
   end
   table.sort(files, function(a, b) return a.at > b.at end) -- newest first
   local max_files = cfg.unsent_max_files or 5
-  local max_age = (cfg.unsent_max_age_days or 7) * 86400
+  local max_age = (cfg.unsent_max_age_min or 10) * 60
   local max_bytes = (cfg.unsent_max_mb or 250) * 1024 * 1024
   local now, running = os.time(), 0
   for i, f in ipairs(files) do
@@ -824,6 +824,10 @@ local function prune_unsent()
     end
   end
 end
+
+prune_unsent() -- whatever an earlier run or a looser limit left behind
+-- Held on the module: an unreferenced timer is collected and stops silently.
+M._prune_timer = hs.timer.doEvery(60, prune_unsent)
 
 -- Returns the kept path, or nil when there was no audio worth keeping.
 local function preserve_wav(path, why)
@@ -1358,6 +1362,7 @@ end
 -- Newest file in the unsent directory, so a retry still works after a reload
 -- has cleared last_unsent.
 local function newest_unsent()
+  prune_unsent() -- the age limit, not the timer's cadence, decides what is retryable
   if last_unsent and hs.fs.attributes(last_unsent) then return last_unsent end
   local newest, newest_at = nil, 0
   for file in hs.fs.dir(UNSENT_DIR) do

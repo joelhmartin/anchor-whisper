@@ -78,10 +78,12 @@ return {
   whisper_health_every_s = 60,
 
   -- Recordings that never became text, kept so they can be retried. Retry is
-  -- only ever wanted for the last failure or two, and a 30-minute recording is
-  -- about 55 MB, so these cap the directory three ways; whichever bites first.
-  unsent_max_files = 5,
-  unsent_max_age_days = 7,
+  -- only ever wanted for the failure that just happened, and a 30-minute
+  -- recording is about 55 MB, so these cap the directory three ways; whichever
+  -- bites first. Age is the one that matters: anything older is deleted within
+  -- a minute, so Control+Option+R can never reach back to an old dictation.
+  unsent_max_files = 10,
+  unsent_max_age_min = 10,
   unsent_max_mb = 250,
   -- How long the "Transcription failed / Retry?" panel stays up.
   fail_panel_s = 15,

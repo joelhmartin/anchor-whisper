@@ -132,10 +132,11 @@ only place the overlay shows words -- everywhere else an `hs.alert` carries them
 -- because a failure is when the option needs to be visible rather than found in
 a menu.
 
-The kept recordings are capped three ways, pruned every time one is filed:
-`unsent_max_files` (5), `unsent_max_age_days` (7) and `unsent_max_mb` (250),
-whichever bites first. Retry is only ever wanted for the last failure or two,
-and a 30-minute recording is about 55 MB, so none of the three alone is enough.
+The kept recordings are capped three ways, pruned when one is filed, before
+every retry and once a minute: `unsent_max_files` (10), `unsent_max_age_min`
+(10) and `unsent_max_mb` (250), whichever bites first. Retry is only ever wanted
+for the failure that just happened -- with a 7-day limit, repeated
+Control+Option+R walked back through days-old dictations and pasted them.
 
 ## When the Whisper server wedges
 
