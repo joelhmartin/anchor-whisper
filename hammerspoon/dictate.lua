@@ -2,7 +2,7 @@
 -- headless Claude Code worker cleans up, paste.lua inserts.
 -- Config: dictate_config.lua (repo defaults) + ~/.hammerspoon/dictate_local.lua
 -- (overrides) + <repo>/.env (backend/model/key settings).
--- Dictionary: ~/.hammerspoon/dictate_dictionary.lua (generated, see scripts/).
+-- Dictionary: ~/.hammerspoon/dictate_dictionary.lua (hand-edited, gitignored; see dictate_dictionary.example.lua).
 local core = require("dictate_core")
 local paste = require("paste")
 
