@@ -663,7 +663,7 @@ if menubar then
       { title = "Dictation: " .. phase .. " (" .. cleanup_label() .. ")", disabled = true },
       { title = "-" },
       { title = "Cancel dictation", fn = function() cancel("menu") end, disabled = (phase == "idle") },
-      { title = "Retry last unsent recording", fn = function() alert(M.retry_last()) end },
+      { title = "Retry now", fn = function() M.retry_now() end },
       { title = "Restart Claude worker", fn = M.restart_worker },
       { title = "Restart Whisper server", fn = M.restart_whisper },
       { title = "Reload Hammerspoon config", fn = hs.reload },
@@ -856,6 +856,11 @@ local function untrack(t) if t then inflight[t] = nil end end
 -- the server has to be replaced to get rid of that work.
 local server_inflight = false
 
+-- The recording the current run is transcribing, from hand-off until whisper
+-- answers. Esc and the retry key both need it: by then wav_path has already
+-- been cleared, so without this a cancel mid-transcription lost the audio.
+local current_wav = nil
+
 -- Budget for one /inference request, scaled to how much audio it carries.
 -- Transcription runs far faster than realtime -- a 59s clip comes back in about
 -- 1.4s -- so a flat timeout means a sick server holds a dictation for the whole
@@ -872,9 +877,21 @@ end
 -- path that reloads a 1.6 GB model per utterance. A backup that hides the
 -- failure it is backing up is worse than no backup -- now a failure is loud,
 -- the audio is kept, and the server is replaced.
-local function transcribe(wav, on_done, gen)
+local function transcribe(wav, on_done, gen, waited)
   if gen and gen ~= run_gen then return end
-  set_phase("processing")
+  if not waited then set_phase("processing") end
+
+  -- A replacement is booting because the active server was judged bad (a failed
+  -- request, a failed health check, a cancel). The old one is SIGKILLed the
+  -- moment the new one is ready, so a request sent to it now just dies with
+  -- curl 52 -- which is what the first Retry hit on 2026-10-05. Boot is ~2s.
+  waited = waited or 0
+  if whisper.pending and not whisper.ready and waited < cfg.whisper_server_boot_s then
+    if waited == 0 then log.i("waiting for the replacement whisper-server") end
+    later(0.25, function() transcribe(wav, on_done, gen, waited + 0.25) end)
+    return
+  end
+
   local started = hs.timer.secondsSinceEpoch()
 
   if not (whisper.active and whisper.active.task and whisper.active.task:isRunning()) then
@@ -907,7 +924,10 @@ local function transcribe(wav, on_done, gen)
         took, tostring(code), oneline(stderr, 160)))
       play_sound("error")
       overlay.error("Transcription failed") -- red flash; the panel carries the words
-      if whisper.active == target then M.restart_whisper() end
+      if whisper.active == target then
+        whisper.ready = false -- so a retry waits for the replacement, not this one
+        M.restart_whisper()
+      end
       on_done(nil, "request-failed")
       return
     end
@@ -929,8 +949,10 @@ end
 local function run_pipeline(wav)
   local gen = run_gen
   local audio_s = wav_seconds(wav)
+  current_wav = wav
   transcribe(wav, function(text, err, took)
     if gen ~= run_gen then return end -- cancelled while whisper was working
+    current_wav = nil
     if err then
       -- The recording outlives the failure: it is the only copy.
       local kept = preserve_wav(wav, err)
@@ -1012,6 +1034,26 @@ local function stop_level_meter()
   if level_timer then level_timer:stop(); level_timer = nil end
 end
 
+-- Stop the work itself, not just its result. On a loaded machine an abandoned
+-- whisper run competes with the next dictation for the CPU.
+-- Killing curl does not stop the server, which has no cancel API and takes one
+-- request at a time, so the abandoned transcription would block the next one.
+-- Replace the server instead: restart_whisper boots a fresh one on the other
+-- port and SIGKILLs this one once it is ready, which is the only way to throw
+-- that work away; transcribe() holds new requests until the swap.
+local function abandon_work(why)
+  for t in pairs(inflight) do
+    if t:isRunning() then t:terminate() end
+    inflight[t] = nil
+  end
+  if server_inflight then
+    server_inflight = false
+    log.i(why .. "; replacing the server to drop the abandoned job")
+    whisper.ready = false
+    M.restart_whisper()
+  end
+end
+
 -- The single way out of a dictation that should not finish: Esc, the menubar
 -- item, and the stuck watchdog all land here. Bumping both counters is the
 -- point -- rec_seq retires the recording's own watchdogs and exit handler,
@@ -1030,29 +1072,13 @@ cancel = function(reason)
   end
   -- The recording is the one thing that cannot be regenerated, so a cancel
   -- files it instead of deleting it. Nothing was lost by giving up.
-  if wav_path then
-    local kept = preserve_wav(wav_path, "cancelled")
+  local unsent = wav_path or current_wav
+  wav_path, current_wav = nil, nil
+  if unsent then
+    local kept = preserve_wav(unsent, "cancelled")
     if kept then log_run({ outcome = "cancelled", wav = kept }) end
-    wav_path = nil
   end
-  -- Stop the work itself, not just its result. On a loaded machine an
-  -- abandoned whisper run competes with the next dictation for the CPU.
-  for t in pairs(inflight) do
-    if t:isRunning() then t:terminate() end
-    inflight[t] = nil
-  end
-  -- Killing curl does not stop the server, which has no cancel API and takes
-  -- one request at a time, so the abandoned transcription would block the next
-  -- dictation. Replace the server instead: restart_whisper boots a fresh one on
-  -- the other port and SIGKILLs this one once it is ready, which is the only way
-  -- to throw that work away. whisper-cli covers dictations until the new server
-  -- is up, so cancelling never leaves the user worse off than not cancelling.
-  if server_inflight then
-    server_inflight = false
-    log.i("cancelled mid-transcription; replacing the server to drop the abandoned job")
-    whisper.ready = false
-    M.restart_whisper()
-  end
+  abandon_work("cancelled mid-transcription")
   overlay.error(reason)  -- red flash, so a cancel is visibly different from a paste
   play_sound("error")
   finish()               -- sets phase idle, which clears the watchdog and Esc
@@ -1063,10 +1089,7 @@ end
 overlay.on_cancel(function() cancel("pill") end)
 
 -- "Retry?" on the failure panel re-runs the recording that was kept.
-overlay.on_retry(function()
-  local msg = M.retry_last()
-  if msg and msg:match("^nothing") then alert(msg) end
-end)
+overlay.on_retry(function() M.retry_now() end)
 
 -- Created disabled: set_phase enables it only while a dictation is running, so
 -- Escape keeps its normal meaning in every app the rest of the time.
@@ -1177,6 +1200,9 @@ end
 -- Trigger ---------------------------------------------------------------------
 if cfg.hotkey.key then
   M._hotkey = hs.hotkey.bind(cfg.hotkey.mods, cfg.hotkey.key, function() start_recording(false) end, stop_recording)
+  if cfg.retry_key then
+    M._retry_hotkey = hs.hotkey.bind(cfg.hotkey.mods, cfg.retry_key, function() M.retry_now() end)
+  end
 else
   -- Modifier-only hold: record while exactly cfg.hotkey.mods are down.
   local chord_down = false
@@ -1202,8 +1228,27 @@ else
   -- Armed only while the chord is held; catches a real key (e.g. the
   -- Ctrl+Alt+Cmd+Shift+D date hotkey) that means this was a shortcut, not
   -- dictation.
-  M._key_tap = hs.eventtap.new({ hs.eventtap.event.types.keyDown }, function()
+  -- The retry key is handled here rather than as an hs.hotkey because holding
+  -- the mods alone starts a recording when idle: that recording has to be
+  -- thrown away, and the retry can only start once it has wound down.
+  local retry_code = cfg.retry_key and hs.keycodes.map[cfg.retry_key]
+  local function retry_when_settled(tries)
+    -- The thrown-away recording ends when the mods are let go; 10s covers
+    -- any plausible hold without leaving a retry armed indefinitely.
+    if phase == "recording" and tries < 200 then
+      later(0.05, function() retry_when_settled(tries + 1) end)
+      return
+    end
+    M.retry_now()
+  end
+  M._key_tap = hs.eventtap.new({ hs.eventtap.event.types.keyDown }, function(ev)
     if phase == "recording" then discard = true end
+    if retry_code and ev:getKeyCode() == retry_code then
+      if ev:getProperty(hs.eventtap.event.properties.keyboardEventAutorepeat) == 0 then
+        later(0, function() retry_when_settled(0) end)
+      end
+      return true -- the key was ours; do not type it into the focused app
+    end
     return false
   end)
 
@@ -1338,6 +1383,29 @@ function M.retry_last()
   last_unsent = nil
   run_pipeline(path)
   return "retrying " .. path
+end
+
+-- The impatient path, on the retry key. Mid-transcription it stops waiting out
+-- the request budget: the request and the server are dropped and the same
+-- audio goes to a fresh server, which is what a slow failure would have ended
+-- in anyway. With nothing in flight it is retry_last().
+function M.retry_now()
+  overlay.dismiss_failure()
+  local msg
+  if phase == "processing" and current_wav then
+    local wav = current_wav
+    log.w(string.format("retry requested mid-transcription (%.1fs of audio)", wav_seconds(wav)))
+    run_gen = run_gen + 1 -- retires the abandoned request's callback
+    abandon_work("retry requested")
+    run_pipeline(wav)
+    msg = "retrying"
+  elseif phase == "processing" then
+    msg = "already transcribed; cleaning up" -- whisper is done, nothing to re-send
+  else
+    msg = M.retry_last()
+  end
+  if not msg:match("^retrying") then alert(msg) end
+  return msg
 end
 
 -- Lists what is waiting, newest first, for the console.

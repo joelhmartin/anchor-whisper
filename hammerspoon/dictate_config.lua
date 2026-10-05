@@ -20,6 +20,10 @@ return {
   -- Hold these modifiers (with no other key) to record. Add key = "space"
   -- to use a normal key chord instead.
   hotkey = { mods = { "ctrl", "alt" } },
+  -- Pressed with the hotkey mods (Control+Option+R by default): re-send the
+  -- audio now instead of waiting out a stuck transcription, or re-run the
+  -- last failed recording when nothing is in flight.
+  retry_key = "r",
   min_hold_ms = 300,
 
   -- Wispr Flow-style floating pill (hammerspoon/dictate_overlay.lua) and the
@@ -53,11 +57,13 @@ return {
   -- longest legitimate recording rather than racing it.
   whisper_request_timeout_s = 300,
   -- The actual budget for a request is base + per_s * seconds-of-audio, capped
-  -- by the ceiling above. Transcription is much faster than realtime, so a
-  -- normal clip gets ~10s and a wedged server falls back to whisper-cli almost
-  -- immediately instead of holding the dictation for a full minute.
-  whisper_request_base_s = 8,
-  whisper_request_per_s = 0.5,
+  -- by the ceiling above. Sized from the log on 2026-10-05: across ~1,100
+  -- delivered dictations the slowest was 2.6s (81s of audio) and none
+  -- exceeded 0.5s + 0.06s per second of audio, so this keeps ~4x headroom on
+  -- every one of them. The old 8s + 0.5/s held a 36s clip on a wedged server
+  -- for 26s before admitting failure; this gives up after ~4.7s.
+  whisper_request_base_s = 2.5,
+  whisper_request_per_s = 0.06,
   -- Periodic check that the server can still answer /inference at all, not
   -- just "/". A wedged server passes the readiness probe forever; this one
   -- asks it to transcribe 200ms of silence and restarts it if it cannot.

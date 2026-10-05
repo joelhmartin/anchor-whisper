@@ -150,8 +150,14 @@ hung. Two things keep that from being a dead tool:
   a wedged server held each dictation for a full minute before the whisper-cli
   fallback ran -- long enough that the fallback never got used, because people
   cancel first. The budget is now `whisper_request_base_s + whisper_request_per_s
-  * seconds-of-audio`, capped by `whisper_request_timeout_s`: about 10s for a
-  normal clip, still 60s for a full-length one.
+  * seconds-of-audio`, capped by `whisper_request_timeout_s`: 2.5s + 0.06s per
+  second of audio (~4.7s for a 36s clip), sized from the log to keep ~4x
+  headroom over the slowest real transcription.
+* **Control+Option+R retries now.** Mid-transcription it drops the request,
+  replaces the server and re-sends the same audio instead of waiting out the
+  budget; otherwise it re-runs the newest unsent recording. A request made
+  while a replacement server is booting waits for it rather than hitting the
+  one about to be killed.
 * **A health probe checks the path that matters.** Every
   `whisper_health_every_s` (30s; 0 disables) the server is asked to transcribe
   200ms of silence. With VAD that round-trips in ~0.05s and returns an empty

@@ -414,10 +414,10 @@ function M.failed(msg, retryable)
   }
   if retryable then
     els[#els + 1] = { type = "rectangle", action = "fill",
-      frame = { x = FAIL_W / 2 - 38, y = FAIL_H - 24, w = 76, h = 19 },
+      frame = { x = FAIL_W / 2 - 52, y = FAIL_H - 24, w = 104, h = 19 },
       roundedRectRadii = { xRadius = 9, yRadius = 9 },
       fillColor = { white = 0.22, alpha = 1.0 } }
-    els[#els + 1] = { type = "text", text = "Retry?",
+    els[#els + 1] = { type = "text", text = "Retry  ⌃⌥R",
       textSize = 12, textColor = { white = 1.0 }, textAlignment = "center",
       frame = { x = 0, y = FAIL_H - 22, w = FAIL_W, h = 16 } }
   end
