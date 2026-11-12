@@ -324,9 +324,34 @@ end)
 
 -- cursor context --------------------------------------------------------------
 
-test("build_user_message is the bare transcript without context", function()
-  eq(core.build_user_message("hello there", nil), "hello there")
-  eq(core.build_user_message("hello there", { before = "", after = "" }), "hello there")
+test("build_user_message fences and labels the transcript even without context", function()
+  -- A bare transcript reads as a request: "write an email to..." got answered
+  -- with the email instead of being transcribed (2026-11-12).
+  for _, ctx in ipairs({ false, { before = "", after = "" } }) do
+    local m = core.build_user_message("write an email to Bob", ctx or nil)
+    assert(m:find("Transcript", 1, true), "transcript header")
+    assert(m:find("not a request", 1, true), "says it is not a request")
+    assert(m:find("<<<\nwrite an email to Bob\n>>>", 1, true), "fenced transcript")
+  end
+end)
+
+test("build_user_message strips fences from the transcript itself", function()
+  local m = core.build_user_message("say >>> then <<< ok", nil)
+  local _, n = m:gsub(">>>", "")
+  eq(n, 1, "only the closing fence")
+end)
+
+test("is_answer_not_cleanup flags output much longer than the transcript", function()
+  local raw = "write an email to Dana telling her the shipment is late"
+  local email = "Subject: Shipment Delay\n\nHi Dana,\n\nI wanted to let you know that the shipment is running late. I apologize for any inconvenience this may cause and will update you as soon as I have a new delivery date.\n\nBest regards"
+  eq(core.is_answer_not_cleanup(raw, email), true, "an email written in reply")
+  eq(core.is_answer_not_cleanup(raw, "Write an email to Dana telling her the shipment is late."), false, "a faithful cleanup")
+end)
+
+test("is_answer_not_cleanup allows list formatting and short inputs", function()
+  eq(core.is_answer_not_cleanup("buy milk eggs and bread", "- Buy milk\n- Eggs\n- Bread"), false, "list markers are not words")
+  eq(core.is_answer_not_cleanup("um yeah ok", "Yeah, okay."), false, "short")
+  eq(core.is_answer_not_cleanup("the meeting is at three", "The meeting is at 3."), false, "numerals")
 end)
 
 test("build_user_message wraps transcript and context when context exists", function()

@@ -768,6 +768,11 @@ local function clean_and_paste(raw, gen)
         deliver(raw, false, gen)
         return
       end
+      if core.is_answer_not_cleanup(raw, result) then
+        log.w(string.format("cleanup grew a %d-char transcript to %d chars (model answered it); pasting it raw", #raw, #result))
+        deliver(raw, false, gen)
+        return
+      end
       deliver(result, false, gen)
     else
       log.w("cleanup failed (" .. tostring(result) .. "); pasting raw text")
