@@ -164,6 +164,7 @@ local WHISPER_PROMPT = core.build_whisper_prompt(dictionary.terms, cfg.whisper_p
 hs.execute("mkdir -p '" .. cfg.work_dir .. "'")
 
 local M = {}
+M._booted = false -- true after the boot phase ends (ready or failed); never drops again
 M.overlay_demo = overlay.demo
 
 -- Environment for child processes. Hammerspoon's own env lacks ~/.local/bin
@@ -528,6 +529,23 @@ end
 
 local JUST_ADDED = os.getenv("HOME") .. "/.local/share/dictate/just-added"
 
+-- Ends the boot phase exactly once: success (first adopt) or terminal failure
+-- (server cannot start). Either way the spinner stops and chords are accepted
+-- again, so a dead server shows its failure instead of a stuck spinner. The
+-- just-added marker, if any, becomes the message.
+local function finish_boot(ok)
+  if M._booted then return end
+  M._booted = true
+  overlay.boot_done()
+  local f = io.open(JUST_ADDED, "r")
+  local msg = f and f:read("*l"); if f then f:close(); os.remove(JUST_ADDED) end
+  if not ok then
+    overlay.notice("Dictation server failed to start", 4)
+  elseif msg and msg ~= "" then
+    overlay.notice(msg, 2.5)
+  end
+end
+
 local function adopt(entry)
   local old = whisper.active
   whisper.active = entry
@@ -535,15 +553,7 @@ local function adopt(entry)
   whisper.attempts = 0
   log.i("whisper-server ready on port " .. entry.port)
   if old and old ~= entry then retire(old) end
-  if not M._booted then
-    M._booted = true
-    overlay.boot_done()
-    local f = io.open(JUST_ADDED, "r")
-    if f then
-      local word = f:read("*l"); f:close(); os.remove(JUST_ADDED)
-      if word and word ~= "" then overlay.notice("Added " .. word, 2.5) end
-    end
-  end
+  finish_boot(true)
 end
 
 -- A 200 on the target port is not proof this entry's own process answered it:
@@ -570,6 +580,7 @@ local function probe(entry, deadline)
       log.e("whisper-server on port " .. entry.port .. " never became ready; giving up on it")
       if whisper.pending == entry then whisper.pending = nil end
       retire(entry) -- same reason as adopt(): a bare terminate() can go unheard
+      if not whisper.active and not whisper.pending then finish_boot(false) end
       return
     end
     later(0.5, function() probe(entry, deadline) end)
@@ -630,6 +641,7 @@ start_server = function(port)
           later(2, function() if not whisper.pending then whisper.pending = start_server(port) end end)
         else
           log.e("whisper-server keeps failing to start; using whisper-cli until 'Restart Whisper server'")
+          finish_boot(false)
         end
       end
       return -- a retired server; nothing to do
@@ -646,6 +658,7 @@ start_server = function(port)
   entry.task:setEnvironment(child_env())
   if not entry.task:start() then
     log.e("could not start whisper-server at " .. cfg.whisper_server_bin)
+    later(0, function() finish_boot(false) end) -- overlay/notice need the module fully loaded
     return nil
   end
   probe(entry, hs.timer.secondsSinceEpoch() + cfg.whisper_server_boot_s)
@@ -713,30 +726,51 @@ end
 -- in-flight dictation, so a change made mid-dictation waits for idle.
 -- change = { kind = "term", term } | { kind = "mishearing", term, heard }
 local pending_dictionary = {}
-local function apply_dictionary_change(change)
-  local store = require("dictate_dictionary_store")
-  local path = os.getenv("HOME") .. "/.hammerspoon/dictate_dictionary.lua"
+local function write_marker(added, failed)
+  local msg = require("dictate_dictionary_store").change_message(added, failed)
   hs.execute("mkdir -p '" .. JUST_ADDED:match("^(.*)/") .. "'")
   local f = io.open(JUST_ADDED, "w")
-  if f then f:write(change.term, "\n"); f:close() end
+  if f then f:write(msg, "\n"); f:close() end
+end
+
+-- The marker always describes what the coming reload should announce, and is
+-- written BEFORE each store write (the write itself triggers the reload).
+-- state = { added = {words}, failed = {words}, why = first failure text }.
+local function apply_dictionary_change(change, state)
+  local store = require("dictate_dictionary_store")
+  local path = os.getenv("HOME") .. "/.hammerspoon/dictate_dictionary.lua"
+  local with = { table.unpack(state.added) }; with[#with + 1] = change.term
+  write_marker(with, state.failed)
   local ok, why
   if change.kind == "mishearing" then ok, why = store.add_mishearing(path, change.term, change.heard)
   else ok, why = store.add_term(path, change.term) end
-  if ok then log.i("dictionary: added " .. change.term); return end
-  os.remove(JUST_ADDED) -- no reload is coming; don't let a later one show a stale "Added"
+  if ok then state.added[#state.added + 1] = change.term; log.i("dictionary: added " .. change.term); return end
   log.w("dictionary save failed: " .. tostring(why))
-  overlay.notice(why == "exists" and (change.term .. " is already in your dictionary")
-    or ("Could not save: " .. tostring(why)), 4)
+  state.failed[#state.failed + 1] = change.term
+  state.why = state.why or (why == "exists" and (change.term .. " is already in your dictionary")
+    or ("Could not save: " .. tostring(why)))
+  if #state.added > 0 then write_marker(state.added, state.failed) else os.remove(JUST_ADDED) end
+end
+
+-- Applies changes in order. A reload is coming only if something was saved; with
+-- no success the failure shows now, otherwise it rides in the post-reload message.
+local function apply_dictionary_changes(changes)
+  local state = { added = {}, failed = {} }
+  for _, c in ipairs(changes) do apply_dictionary_change(c, state) end
+  if #state.added == 0 and state.why then overlay.notice(state.why, 4) end
 end
 
 function M.save_dictionary_change(change)
   if phase ~= "idle" then pending_dictionary[#pending_dictionary + 1] = change; return end
-  apply_dictionary_change(change)
+  apply_dictionary_changes({ change })
 end
 
+-- All queued changes at once: the first write reloads Hammerspoon, so later ones would be lost.
 flush_dictionary_queue = function()
-  -- All at once: the first write reloads Hammerspoon, so a later one would be lost.
-  while #pending_dictionary > 0 do apply_dictionary_change(table.remove(pending_dictionary, 1)) end
+  if #pending_dictionary == 0 then return end
+  local changes = pending_dictionary
+  pending_dictionary = {}
+  apply_dictionary_changes(changes)
 end
 
 local function open_console()

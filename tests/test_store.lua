@@ -159,5 +159,12 @@ test("a write that breaks the file is restored", function()
   os.remove(p)
 end)
 
+test("change_message joins successes and carries failures", function()
+  eq(store.change_message({ "A" }, {}), "Added A")
+  eq(store.change_message({ "A", "B" }, {}), "Added A, B")
+  eq(store.change_message({ "A" }, { "B" }), "Added A \xc2\xb7 couldn't add B")
+  eq(store.change_message({}, { "B", "C" }), "Couldn't add B, C")
+end)
+
 print(string.format("store: %d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

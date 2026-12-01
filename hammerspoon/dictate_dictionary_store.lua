@@ -171,4 +171,14 @@ function M.add_mishearing(path, term, heard)
   end)
 end
 
+-- The one-line message shown after the reload a save causes. added/failed are
+-- lists of words; pure so the tests can pin the wording.
+function M.change_message(added, failed)
+  local parts = {}
+  if #added > 0 then parts[#parts + 1] = "Added " .. table.concat(added, ", ") end
+  if #failed > 0 then parts[#parts + 1] = "couldn't add " .. table.concat(failed, ", ") end
+  local msg = table.concat(parts, " \xc2\xb7 ")
+  return (msg:gsub("^%l", string.upper))
+end
+
 return M
