@@ -77,14 +77,20 @@ local function apply_all(changes)
   end
 end
 
-function M.save(change)
+-- Batch entry: one call = one apply_all = one marker and one before_reload, however
+-- many changes. A multi-term add must come through here, not as N save() calls (each
+-- idle save() would overwrite the marker and fire its own reload spinner).
+function M.save_all(changes)
+  if #changes == 0 then return end
   if deps.phase() ~= "idle" then
-    pending[#pending + 1] = change
+    for _, c in ipairs(changes) do pending[#pending + 1] = c end
     deps.notice("Saves after this dictation", 2) -- queued work says what happens next
     return
   end
-  apply_all({ change })
+  apply_all(changes)
 end
+
+function M.save(change) M.save_all({ change }) end
 
 function M.flush()
   if #pending == 0 then return end

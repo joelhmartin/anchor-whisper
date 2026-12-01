@@ -52,10 +52,8 @@ for f in paste.lua dictate_dictionary_store.lua dictate.lua; do
   ln -sfn "$REPO/hammerspoon/$f" "$HS_DIR/$f"
 done
 
-echo "== init.lua requires"
-if ! grep -q 'require("dictate")' "$HS_DIR/init.lua" 2>/dev/null; then
-  printf '\n-- Hold Control+Option to dictate. See anchor-whisper repo.\nrequire("dictate")\n' >> "$HS_DIR/init.lua"
-fi
+echo "== init.lua bootstrap (watcher + guarded load of paste/dictate)"
+"$REPO/scripts/install-init-bootstrap.sh" "$HS_DIR/init.lua"
 
 echo "== Dictionary"
 if [ ! -f "$HS_DIR/dictate_dictionary.lua" ]; then

@@ -3,6 +3,16 @@
 -- Config: dictate_config.lua (repo defaults) + ~/.hammerspoon/dictate_local.lua
 -- (overrides) + <repo>/.env (backend/model/key settings).
 -- Dictionary: ~/.hammerspoon/dictate_dictionary.lua (hand-edited, gitignored; see dictate_dictionary.example.lua).
+
+-- module_dir = the repo's hammerspoon/ dir (hs.fs.pathToAbsolute resolves the ~/.hammerspoon symlink).
+-- Computed BEFORE any repo-module require: a fresh install links only paste/store/dictate.
+local module_dir
+do
+  local src = debug.getinfo(1, "S").source:sub(2)
+  local real = hs.fs.pathToAbsolute(src)
+  module_dir = real and real:match("^(.*)/")
+end
+if module_dir then package.path = module_dir .. "/?.lua;" .. package.path end
 local core = require("dictate_core")
 local paste = require("paste")
 
@@ -63,17 +73,6 @@ local function log_run(fields)
   log_write("RUN", table.concat(parts, " "))
 end
 
--- ~/.hammerspoon holds symlinks into the repo; hs.fs.pathToAbsolute resolves
--- them to the repo's hammerspoon/ directory. Computed once: used below for
--- the .env lookup, and at the bottom for the repo-edit reload watchers.
-local module_dir
-do
-  local src = debug.getinfo(1, "S").source:sub(2)
-  local real = hs.fs.pathToAbsolute(src)
-  module_dir = real and real:match("^(.*)/")
-end
--- Sibling modules resolve from the repo even if a ~/.hammerspoon symlink is missing.
-if module_dir then package.path = module_dir .. "/?.lua;" .. package.path end
 local ENV_FILE = module_dir and hs.fs.pathToAbsolute(module_dir .. "/../.env")
 local REPO_ROOT = module_dir and hs.fs.pathToAbsolute(module_dir .. "/..")
 
@@ -702,7 +701,8 @@ saver.configure({
     later(10, function() finish_boot(true) end)
   end,
 })
-function M.save_dictionary_change(change) saver.save(change) end
+function M.save_dictionary_change(change) saver.save_all({ change }) end
+function M.save_dictionary_changes(list) saver.save_all(list) end
 
 -- Optional modules fall back to no-ops so a missing file cannot abort startup.
 local function optional(name, fallback)
@@ -1586,16 +1586,7 @@ else
 end
 log.i("cleanup backend: " .. cleanup_label())
 
--- ~/.hammerspoon holds symlinks into the repo, and the watcher in init.lua
--- does not see edits to symlink targets. Watch the real directory so editing
--- the repo files reloads too.
-if module_dir and module_dir ~= os.getenv("HOME") .. "/.hammerspoon" then
-  M._src_watcher = hs.pathwatcher.new(module_dir, function(files)
-    for _, f in ipairs(files) do
-      if f:sub(-4) == ".lua" then hs.reload() return end
-    end
-  end):start()
-end
+-- The repo's .lua files are watched by init.lua (it must survive this file failing to load).
 
 -- Reload when the repo-root .env changes (backend/model/key settings).
 if REPO_ROOT then
