@@ -1390,7 +1390,9 @@ else
     fn()
   end
   local chord_keys = {}
-  for key, fn in pairs(M._chord_actions) do chord_keys[hs.keycodes.map[key]] = fn end
+  for key, fn in pairs(M._chord_actions) do
+    if hs.keycodes.map[key] then chord_keys[hs.keycodes.map[key]] = fn else log.w("no such chord key: " .. tostring(key)) end
+  end
   M._chord_keys = chord_keys
   M._key_tap = hs.eventtap.new({ hs.eventtap.event.types.keyDown }, function(ev)
     if phase == "recording" then discard = true end

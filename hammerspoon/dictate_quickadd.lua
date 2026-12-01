@@ -42,17 +42,33 @@ function M.configure(overlay_cfg, opts)
   on_change = opts and opts.on_change
 end
 
-function M.is_open() return wv ~= nil end
+function M.is_open() return wv ~= nil and not closing end
 
+-- Timers are held here: Hammerspoon collects an unreferenced hs.timer, which
+-- would silently drop a focus-loss check and strand the box on screen.
+local held = {}
+local function hold(delay, fn)
+  local t
+  t = hs.timer.doAfter(delay, function() held[t] = nil; fn() end)
+  held[t] = true
+end
+
+-- Deferred by a tick: close() is reached from inside the webview's own script
+-- message callback, and deleting a WKWebView mid-dispatch can crash.
 function M.close()
   if not wv or closing then return end
   closing = true
-  local w, back = wv, prev_app
-  wv, prev_app = nil, nil
-  w:delete()
-  if uc then uc = nil end
-  if back and back:isRunning() then back:activate() end
-  closing = false
+  hold(0, function()
+    local w, back = wv, prev_app
+    wv, prev_app, uc, closing = nil, nil, nil, false
+    if w then w:delete() end
+    if back and back:isRunning() then back:activate() end
+  end)
+end
+
+local function hammerspoon_frontmost()
+  local front = hs.application.frontmostApplication()
+  return front and front:pid() == hs.processInfo.processID
 end
 
 -- Where the pill sits: bottom-centre of the screen the mouse is on, over the Dock.
@@ -98,21 +114,23 @@ function M.open()
   wv:windowCallback(function(action)
     if action ~= "focusChange" then return end
     local mine = wv
-    hs.timer.doAfter(0.2, function()
+    hold(0.2, function()
       if wv ~= mine or not mine then return end
       -- Frontmost-app test, not hs.window.focusedWindow(): that asks another
       -- app over the accessibility API and can stall Hammerspoon for seconds.
-      local front = hs.application.frontmostApplication()
-      if not front or front:pid() ~= hs.processInfo.processID then
-        prev_app = nil
-        M.close()
-      end
+      if not hammerspoon_frontmost() then prev_app = nil; M.close() end
     end)
   end)
   wv:html(HTML)
   wv:show()
   local w = wv:hswindow()
   if w then w:focus() end
+  -- If activation failed no focusChange will ever fire; do not leave an
+  -- unfocused, unclosable box up.
+  local mine = wv
+  hold(0.5, function()
+    if wv == mine and mine and not hammerspoon_frontmost() then prev_app = nil; M.close() end
+  end)
 end
 
 return M
