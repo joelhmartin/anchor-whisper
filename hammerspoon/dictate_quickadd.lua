@@ -4,10 +4,11 @@
 -- parses the line with dictate_core and reports the change through on_change,
 -- so it knows nothing about how the dictionary is saved.
 local core = require("dictate_core")
+local overlay = require("dictate_overlay")
 
 local M = {}
 
-local cfg = { width = 280, height = 40, bottom_margin = 10 } -- bottom_margin follows the pill
+local cfg = { width = 280, height = 40 }
 local on_change = nil
 local wv = nil           -- the webview, nil while closed
 local uc = nil           -- its usercontent controller (message port from JS)
@@ -37,8 +38,7 @@ function showError(t){e.textContent=t;e.className='err on'}
 i.focus();
 </script></body></html>]]
 
-function M.configure(overlay_cfg, opts)
-  if type(overlay_cfg) == "table" and overlay_cfg.bottom_margin then cfg.bottom_margin = overlay_cfg.bottom_margin end
+function M.configure(opts)
   on_change = opts and opts.on_change
 end
 
@@ -71,13 +71,13 @@ local function hammerspoon_frontmost()
   return front and front:pid() == hs.processInfo.processID
 end
 
--- Where the pill sits: bottom-centre of the screen the mouse is on, over the Dock.
+-- The box sits on the pill (overlay.pill_frame), bottom-aligned and centred on it.
 local function box_frame()
-  local screen = hs.mouse.getCurrentScreen() or hs.screen.mainScreen()
-  local full = screen:fullFrame()
+  local pf = overlay.pill_frame()
+  if not pf then return { x = 100, y = 100, w = cfg.width, h = cfg.height } end
   return {
-    x = full.x + (full.w - cfg.width) / 2,
-    y = full.y + full.h - cfg.height - cfg.bottom_margin,
+    x = pf.x + (pf.w - cfg.width) / 2,
+    y = pf.y + pf.h - cfg.height,
     w = cfg.width, h = cfg.height,
   }
 end

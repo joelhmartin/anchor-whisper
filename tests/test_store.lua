@@ -148,22 +148,52 @@ test("load tolerates missing tables and unreadable files", function()
   os.remove(p)
 end)
 
-test("a write that breaks the file is restored", function()
+local function mtime(p)
+  local h = assert(io.popen("stat -f %m '" .. p .. "'")); local m = h:read("l"); h:close(); return m
+end
+
+test("a write that breaks the file is rejected before anything is written", function()
   local p = fixture()
   local before = slurp(p)
+  local m0 = mtime(p)
+  os.execute("sleep 1") -- so an unwanted write would show in the mtime
   store._test_transform = function() return "return {" end -- test-only seam: corrupt the new text
-  local ok, why = store.add_term(p, "Gawlas")
+  local ok, why, class = store.add_term(p, "Gawlas")
   store._test_transform = nil
   eq(ok, false, "ok"); eq(type(why), "string", "why"); eq(why ~= "exists", true)
-  eq(slurp(p), before, "bytes restored")
+  eq(class, "would not load", "class")
+  eq(slurp(p), before, "bytes unchanged")
+  eq(mtime(p), m0, "file untouched")
+  eq(io.open(p .. ".bak"), nil, "no backup for a rejected edit")
   os.remove(p)
 end)
 
-test("change_message joins successes and carries failures", function()
-  eq(store.change_message({ "A" }, {}), "Added A")
-  eq(store.change_message({ "A", "B" }, {}), "Added A, B")
-  eq(store.change_message({ "A" }, { "B" }), "Added A \xc2\xb7 couldn't add B")
-  eq(store.change_message({}, { "B", "C" }), "Couldn't add B, C")
+test("an edit that loads but did not take effect is rejected untouched", function()
+  local p = fixture()
+  local before, m0 = slurp(p), mtime(p)
+  os.execute("sleep 1")
+  store._test_transform = function(t) return (t:gsub('"Gawlas"', '"Other"')) end
+  local ok, _, class = store.add_term(p, "Gawlas")
+  store._test_transform = nil
+  eq(ok, false, "ok"); eq(class, "did not take effect", "class")
+  eq(slurp(p), before, "bytes unchanged"); eq(mtime(p), m0, "file untouched")
+  os.remove(p)
+end)
+
+test("a good write leaves a .bak of the original and no temp file", function()
+  local p = fixture()
+  local before = slurp(p)
+  eq(store.add_term(p, "Gawlas"), true, "ok")
+  eq(slurp(p .. ".bak"), before, "bak holds the original")
+  eq(io.open(p .. ".tmp"), nil, "no temp file left")
+  os.remove(p); os.remove(p .. ".bak")
+end)
+
+test("exists carries its class", function()
+  local p = fixture()
+  local ok, why, class = store.add_term(p, "claude")
+  eq(ok, false, "ok"); eq(why, "exists", "why"); eq(class, "exists", "class")
+  os.remove(p)
 end)
 
 print(string.format("store: %d passed, %d failed", passed, failed))

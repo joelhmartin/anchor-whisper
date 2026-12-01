@@ -65,24 +65,24 @@ function M.find_term(dict, word)
   return nil
 end
 
--- Writes `text` to path after a .bak copy; restores the original bytes if it does not load.
--- `verify(dict)` (normalized) must return true or a short reason; it proves the edit took effect.
+-- Validates `text` in memory first (it must load and `verify(dict)` -- normalized -- must
+-- return true or a short reason), and only then writes: a .bak of the original, then the new
+-- text via temp file + rename, so the file changes exactly once and never half-written (the
+-- config watcher reloads Hammerspoon on every change, so a rejected edit must not touch it).
+-- Returns true, or false + a message + a fixed class ("would not load" | "did not take effect"
+-- | "io error") that is safe to log: the message can quote dictionary text, the class cannot.
 local function commit(path, original, text, verify)
   if M._test_transform then text = M._test_transform(text) end
-  local ok, err = write_file(path .. ".bak", original)
-  if not ok then return false, "cannot write backup: " .. tostring(err) end
-  ok, err = write_file(path, text)
-  if not ok then write_file(path, original); return false, "cannot write: " .. tostring(err) end
-  local d, lerr = load_text(read_file(path) or "", path)
-  if not d then
-    write_file(path, original)
-    return false, "dictionary would not load, restored: " .. tostring(lerr)
-  end
+  local d, lerr = load_text(text, path)
+  if not d then return false, "dictionary would not load: " .. tostring(lerr), "would not load" end
   local vok, reason = verify(normalize(d))
-  if vok ~= true then
-    write_file(path, original)
-    return false, "edit did not take effect, restored: " .. tostring(reason)
-  end
+  if vok ~= true then return false, "edit did not take effect: " .. tostring(reason), "did not take effect" end
+  local ok, err = write_file(path .. ".bak", original)
+  if not ok then return false, "cannot write backup: " .. tostring(err), "io error" end
+  local tmp = path .. ".tmp"
+  ok, err = write_file(tmp, text)
+  if ok then ok, err = os.rename(tmp, path) end
+  if not ok then os.remove(tmp); return false, "cannot write: " .. tostring(err), "io error" end
   return true
 end
 
@@ -121,20 +121,20 @@ end
 
 local function prepare(path)
   local original = read_file(path)
-  if not original then return nil, nil, "cannot read dictionary" end
+  if not original then return nil, nil, "cannot read dictionary", "io error" end
   local d, err = load_text(original, path)
-  if not d then return nil, nil, "dictionary does not load: " .. tostring(err) end
+  if not d then return nil, nil, "dictionary does not load: " .. tostring(err), "would not load" end
   return original, normalize(d)
 end
 
 function M.add_term(path, term)
   term = type(term) == "string" and term:match("^%s*(.-)%s*$") or ""
   if term == "" then return false, "empty term" end
-  local original, dict, err = prepare(path)
-  if not original then return false, err end
-  if M.find_term(dict, term) then return false, "exists" end
+  local original, dict, err, class = prepare(path)
+  if not original then return false, err, class end
+  if M.find_term(dict, term) then return false, "exists", "exists" end
   local text = add_term_text(original, term)
-  if not text then return false, "no terms table found" end
+  if not text then return false, "no terms table found", "would not load" end
   return commit(path, original, text, function(d)
     return M.find_term(d, term) and true or "term not found after insert"
   end)
@@ -144,22 +144,22 @@ function M.add_mishearing(path, term, heard)
   term = type(term) == "string" and term:match("^%s*(.-)%s*$") or ""
   heard = type(heard) == "string" and heard:match("^%s*(.-)%s*$"):lower() or ""
   if term == "" or heard == "" then return false, "empty term or heard text" end
-  local original, dict, err = prepare(path)
-  if not original then return false, err end
+  local original, dict, err, class = prepare(path)
+  if not original then return false, err, class end
   local canonical = M.find_term(dict, term)
   local text = original
   if not canonical then
     text = add_term_text(text, term)
-    if not text then return false, "no terms table found" end
+    if not text then return false, "no terms table found", "would not load" end
     canonical = term
   end
   for k, list_ in pairs(dict.mishearings) do
     if k:lower() == canonical:lower() then
-      for _, h in ipairs(list_) do if h:lower() == heard then return false, "exists" end end
+      for _, h in ipairs(list_) do if h:lower() == heard then return false, "exists", "exists" end end
     end
   end
   text = add_heard_text(text, dict, canonical, heard)
-  if not text then return false, "no place to insert mishearing" end
+  if not text then return false, "no place to insert mishearing", "would not load" end
   return commit(path, original, text, function(d)
     if not M.find_term(d, canonical) then return "term not found after insert" end
     for k, l in pairs(d.mishearings) do
@@ -169,16 +169,6 @@ function M.add_mishearing(path, term, heard)
     end
     return "heard text not under the term after insert"
   end)
-end
-
--- The one-line message shown after the reload a save causes. added/failed are
--- lists of words; pure so the tests can pin the wording.
-function M.change_message(added, failed)
-  local parts = {}
-  if #added > 0 then parts[#parts + 1] = "Added " .. table.concat(added, ", ") end
-  if #failed > 0 then parts[#parts + 1] = "couldn't add " .. table.concat(failed, ", ") end
-  local msg = table.concat(parts, " \xc2\xb7 ")
-  return (msg:gsub("^%l", string.upper))
 end
 
 return M

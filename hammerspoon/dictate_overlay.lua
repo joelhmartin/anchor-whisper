@@ -105,15 +105,24 @@ end
 -- not frame, so it sits over the Dock rather than above it -- Wispr Flow's
 -- own placement). Recomputed on every state change since the user may
 -- switch screens mid-session.
-local function reposition()
-  local c = ensure_canvas()
-  local screen = hs.mouse.getCurrentScreen() or hs.screen.mainScreen()
-  if not screen then return end
+-- The one place the pill's position is computed: panels above it and the
+-- quick-add box (dictate_quickadd.lua) anchor to this frame. nil if no screen.
+function M.pill_frame(screen)
+  screen = screen or hs.mouse.getCurrentScreen() or hs.screen.mainScreen()
+  if not screen then return nil end
   local full = screen:fullFrame()
-  c:topLeft({
+  return {
     x = full.x + (full.w - cfg.width) / 2,
     y = full.y + full.h - cfg.height - cfg.bottom_margin,
-  })
+    w = cfg.width, h = cfg.height,
+  }
+end
+
+local function reposition()
+  local c = ensure_canvas()
+  local pf = M.pill_frame()
+  if not pf then return end
+  c:topLeft({ x = pf.x, y = pf.y })
 end
 
 local function stop_anim()
@@ -385,10 +394,9 @@ end
 function M.failed(msg, retryable)
   if not cfg.enabled then return end
   M.dismiss_failure() -- rebuild every time: a long-lived canvas can go stale
-  local screen = hs.mouse.getCurrentScreen() or hs.screen.mainScreen()
-  if not screen then return end
-  local full = screen:fullFrame()
-  local pill_top = full.y + full.h - cfg.height - cfg.bottom_margin
+  local pf = M.pill_frame()
+  if not pf then return end
+  local pill_top = pf.y
 
   failCanvas = new_overlay_canvas(FAIL_W, FAIL_H, function(_, y)
     -- Bottom half is the button, top half dismisses. Halves rather than a
@@ -400,7 +408,7 @@ function M.failed(msg, retryable)
       M.dismiss_failure()
     end
   end)
-  failCanvas:topLeft({ x = full.x + (full.w - FAIL_W) / 2, y = pill_top - FAIL_H - FAIL_GAP })
+  failCanvas:topLeft({ x = pf.x + (pf.w - FAIL_W) / 2, y = pill_top - FAIL_H - FAIL_GAP })
 
   local els = {
     { type = "rectangle", action = "fill",
@@ -447,14 +455,10 @@ end
 function M.booting()
   if not cfg.enabled then return end
   M.boot_done()
-  local screen = hs.mouse.getCurrentScreen() or hs.screen.mainScreen()
-  if not screen then return end
-  local full = screen:fullFrame()
+  local pf = M.pill_frame()
+  if not pf then return end
   bootCanvas = new_overlay_canvas(cfg.width, cfg.height)
-  bootCanvas:topLeft({
-    x = full.x + (full.w - cfg.width) / 2,
-    y = full.y + full.h - cfg.height - cfg.bottom_margin,
-  })
+  bootCanvas:topLeft({ x = pf.x, y = pf.y })
   local dots, radius, t0 = 8, 7, hs.timer.secondsSinceEpoch()
   local function frame()
     local head = ((hs.timer.secondsSinceEpoch() - t0) * 9) % dots
@@ -477,13 +481,12 @@ function M.notice(msg, secs)
   if not cfg.enabled then return end
   if noticeTimer then noticeTimer:stop(); noticeTimer = nil end
   if noticeCanvas then noticeCanvas:delete(); noticeCanvas = nil end
-  local screen = hs.mouse.getCurrentScreen() or hs.screen.mainScreen()
-  if not screen then return end
-  local full = screen:fullFrame()
-  local pill_top = full.y + full.h - cfg.height - cfg.bottom_margin
+  local pf = M.pill_frame()
+  if not pf then return end
+  local pill_top = pf.y
   local h = 34
   noticeCanvas = new_overlay_canvas(FAIL_W, h)
-  noticeCanvas:topLeft({ x = full.x + (full.w - FAIL_W) / 2, y = pill_top - h - FAIL_GAP })
+  noticeCanvas:topLeft({ x = pf.x + (pf.w - FAIL_W) / 2, y = pill_top - h - FAIL_GAP })
   noticeCanvas:replaceElements({
     { type = "rectangle", action = "fill", frame = { x = 0, y = 0, w = FAIL_W, h = h },
       roundedRectRadii = { xRadius = 10, yRadius = 10 },
@@ -513,14 +516,13 @@ end
 function M.offer(msg, secs, on_commit)
   if not cfg.enabled then return end
   M.dismiss_offer() -- a new offer replaces the old one without committing it
-  local screen = hs.mouse.getCurrentScreen() or hs.screen.mainScreen()
-  if not screen then return end
-  local full = screen:fullFrame()
-  local pill_top = full.y + full.h - cfg.height - cfg.bottom_margin
+  local pf = M.pill_frame()
+  if not pf then return end
+  local pill_top = pf.y
   offerCanvas = new_overlay_canvas(OFFER_W, OFFER_H, function(x)
     if x > OFFER_W - 44 then M.dismiss_offer() end -- the X; the rest of the panel is inert
   end)
-  offerCanvas:topLeft({ x = full.x + (full.w - OFFER_W) / 2, y = pill_top - OFFER_H - FAIL_GAP })
+  offerCanvas:topLeft({ x = pf.x + (pf.w - OFFER_W) / 2, y = pill_top - OFFER_H - FAIL_GAP })
   local deadline = hs.timer.secondsSinceEpoch() + (secs or 5)
   local function frame()
     local left = math.max(0, math.ceil(deadline - hs.timer.secondsSinceEpoch()))

@@ -31,8 +31,10 @@ its shortcut or quit it. To use a normal key chord instead, add `key = "space"`
 to `hotkey` in `hammerspoon/dictate_config.lua`.
 
 The module lives in this repo at `~/Developer/anchor-whisper` and is symlinked
-into `~/.hammerspoon`. `setup.sh` creates those symlinks, so re-run it after
-moving the repo.
+into `~/.hammerspoon`. `setup.sh` creates those symlinks (`dictate.lua`,
+`paste.lua`, and the dictionary store the dictation skill uses); `dictate.lua`
+adds the repo's `hammerspoon/` directory to `package.path`, so its sibling
+modules load even if a symlink is missing. Re-run `setup.sh` after moving the repo.
 
 Hotkeys:
 

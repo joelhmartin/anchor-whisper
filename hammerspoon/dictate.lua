@@ -72,6 +72,8 @@ do
   local real = hs.fs.pathToAbsolute(src)
   module_dir = real and real:match("^(.*)/")
 end
+-- Sibling modules resolve from the repo even if a ~/.hammerspoon symlink is missing.
+if module_dir then package.path = module_dir .. "/?.lua;" .. package.path end
 local ENV_FILE = module_dir and hs.fs.pathToAbsolute(module_dir .. "/../.env")
 local REPO_ROOT = module_dir and hs.fs.pathToAbsolute(module_dir .. "/..")
 
@@ -145,17 +147,11 @@ local function play_sound(k)
 end
 load_sounds()
 
+local DICTIONARY_PATH = os.getenv("HOME") .. "/.hammerspoon/dictate_dictionary.lua"
 local dictionary = { terms = {}, replacements = {}, mishearings = {} }
 do
-  local okStore, store = pcall(require, "dictate_dictionary_store")
-  if okStore then
-    local ok, d = pcall(store.load, os.getenv("HOME") .. "/.hammerspoon/dictate_dictionary.lua")
-    if ok and type(d) == "table" then
-      dictionary.terms = d.terms or {}
-      dictionary.replacements = d.replacements or {}
-      dictionary.mishearings = d.mishearings or {}
-    end
-  end
+  local ok, d = pcall(function() return require("dictate_dictionary_store").load(DICTIONARY_PATH) end)
+  if ok and type(d) == "table" then dictionary = d end
 end
 
 local SYSTEM_PROMPT = core.build_system_prompt(cfg.prompt, dictionary)
@@ -164,7 +160,7 @@ local WHISPER_PROMPT = core.build_whisper_prompt(dictionary.terms, cfg.whisper_p
 hs.execute("mkdir -p '" .. cfg.work_dir .. "'")
 
 local M = {}
-M._booted = false -- true after the boot phase ends (ready or failed); never drops again
+M._booted = false -- true after the boot phase ends (ready or failed); drops only just before a dictionary save reloads
 M.overlay_demo = overlay.demo
 
 -- Environment for child processes. Hammerspoon's own env lacks ~/.local/bin
@@ -528,17 +524,15 @@ local function retire(entry)
 end
 
 local JUST_ADDED = os.getenv("HOME") .. "/.local/share/dictate/just-added"
+local saver -- dictate_dictionary_saver, configured below set_phase
 
--- Ends the boot phase exactly once: success (first adopt) or terminal failure
--- (server cannot start). Either way the spinner stops and chords are accepted
--- again, so a dead server shows its failure instead of a stuck spinner. The
--- just-added marker, if any, becomes the message.
+-- Ends the boot phase once: first adopt, or terminal failure (so a dead server
+-- shows its failure, not a stuck spinner). The just-added marker becomes the message.
 local function finish_boot(ok)
   if M._booted then return end
   M._booted = true
   overlay.boot_done()
-  local f = io.open(JUST_ADDED, "r")
-  local msg = f and f:read("*l"); if f then f:close(); os.remove(JUST_ADDED) end
+  local msg = saver.take_marker()
   if not ok then
     overlay.notice("Dictation server failed to start", 4)
   elseif msg and msg ~= "" then
@@ -587,51 +581,23 @@ local function probe(entry, deadline)
   end)
 end
 
+local server_err = require("dictate_server_err")
+local sh_quote = server_err.sh_quote
 local SERVER_ERR_FILE = LOG_DIR .. "/whisper-server.err"
-local SERVER_ERR_KEEP = 256 * 1024
-
-local function sh_quote(text)
-  return "'" .. tostring(text):gsub("'", "'\\''") .. "'"
-end
-
--- Last n bytes of the server's stderr file, for the exit log line.
-local function server_err_tail(n)
-  local fh = io.open(SERVER_ERR_FILE, "rb")
-  if not fh then return "" end
-  local size = fh:seek("end")
-  fh:seek("set", math.max(0, size - n))
-  local text = fh:read("a") or ""
-  fh:close()
-  return text
-end
-
--- The file is append-only across servers; trim it once per Hammerspoon start
--- so it cannot grow forever.
-do
-  local attrs = hs.fs.attributes(SERVER_ERR_FILE)
-  if attrs and attrs.size > SERVER_ERR_KEEP then
-    hs.execute(string.format("/usr/bin/tail -c %d %s > %s.tmp && /bin/mv %s.tmp %s",
-      SERVER_ERR_KEEP, sh_quote(SERVER_ERR_FILE), sh_quote(SERVER_ERR_FILE),
-      sh_quote(SERVER_ERR_FILE), sh_quote(SERVER_ERR_FILE)))
-  end
-end
+server_err.trim(SERVER_ERR_FILE, 256 * 1024)
 
 start_server = function(port)
   local entry = { port = port }
   local args = whisper_model_args()
   for _, a in ipairs({ "--host", "127.0.0.1", "--port", tostring(port) }) do args[#args + 1] = a end
-  -- hs.task never drains a child's stderr pipe, and whisper-server writes
-  -- ~1.6 KB of it per /inference. At ~64 KB (request ~40) the pipe is full and
-  -- the server blocks in write(2) mid-request: "/" still answers, /inference
-  -- hangs, SIGTERM is ignored. So stderr goes to a file instead; `exec` keeps
-  -- the server as this shell's pid, so task:pid() and the comm check in reap()
-  -- still describe whisper-server itself.
+  -- stderr goes to a file: an undrained pipe fills (~64 KB) and blocks the server
+  -- mid-request. `exec` keeps the server as this shell's pid for task:pid() and reap().
   local cmd = "exec " .. sh_quote(cfg.whisper_server_bin)
   for _, a in ipairs(args) do cmd = cmd .. " " .. sh_quote(a) end
   cmd = cmd .. " >>" .. sh_quote(SERVER_ERR_FILE) .. " 2>&1"
   entry.task = hs.task.new("/bin/sh", function(code)
     log.w(string.format("whisper-server (port %d) exited (code %s): %s", port, tostring(code),
-      oneline(server_err_tail(300), 300)))
+      oneline(server_err.tail(SERVER_ERR_FILE, 300), 300)))
     local was_pending = (whisper.pending == entry)
     if was_pending then whisper.pending = nil end
     if whisper.active ~= entry then
@@ -696,8 +662,6 @@ local cancel_hotkey
 -- timer's.
 local stuck_timer = nil
 
-local flush_dictionary_queue -- defined below set_phase; runs queued dictionary saves at idle
-
 local function set_phase(p)
   phase = p
   if menubar then menubar:setTitle(GLYPH[p] or GLYPH.idle) end
@@ -715,68 +679,40 @@ local function set_phase(p)
     end)
   elseif p == "idle" then
     overlay.hide() -- no-op while a done()/error() flash is in progress
-    flush_dictionary_queue()
+    saver.flush()
   end
   -- Recording has no branch here on purpose: the pill and the start sound
   -- are delayed by min_hold_ms (see start_recording) so a quick date-hotkey
   -- tap does not flicker or chirp.
 end
 
--- Saving the dictionary reloads Hammerspoon (configWatcher), which would kill an
--- in-flight dictation, so a change made mid-dictation waits for idle.
--- change = { kind = "term", term } | { kind = "mishearing", term, heard }
-local pending_dictionary = {}
-local function write_marker(added, failed)
-  local msg = require("dictate_dictionary_store").change_message(added, failed)
-  hs.execute("mkdir -p '" .. JUST_ADDED:match("^(.*)/") .. "'")
-  local f = io.open(JUST_ADDED, "w")
-  if f then f:write(msg, "\n"); f:close() end
-end
+-- Dictionary saves go through dictate_dictionary_saver.lua; before the reload a save
+-- causes, show the boot lockout so no recording starts in the gap (10 s backstop).
+saver = require("dictate_dictionary_saver")
+saver.configure({
+  phase = function() return phase end,
+  store = require("dictate_dictionary_store"),
+  path = DICTIONARY_PATH,
+  marker = JUST_ADDED,
+  notice = overlay.notice,
+  log = log,
+  before_reload = function()
+    M._booted = false
+    overlay.booting()
+    later(10, function() finish_boot(true) end)
+  end,
+})
+function M.save_dictionary_change(change) saver.save(change) end
 
--- The marker always describes what the coming reload should announce, and is
--- written BEFORE each store write (the write itself triggers the reload).
--- state = { added = {words}, failed = {words}, why = first failure text }.
-local function apply_dictionary_change(change, state)
-  local store = require("dictate_dictionary_store")
-  local path = os.getenv("HOME") .. "/.hammerspoon/dictate_dictionary.lua"
-  local with = { table.unpack(state.added) }; with[#with + 1] = change.term
-  write_marker(with, state.failed)
-  local ok, why
-  if change.kind == "mishearing" then ok, why = store.add_mishearing(path, change.term, change.heard)
-  else ok, why = store.add_term(path, change.term) end
-  if ok then state.added[#state.added + 1] = change.term; log.i("dictionary: added " .. change.term); return end
-  log.w("dictionary save failed: " .. tostring(why))
-  state.failed[#state.failed + 1] = change.term
-  state.why = state.why or (why == "exists" and (change.term .. " is already in your dictionary")
-    or ("Could not save: " .. tostring(why)))
-  if #state.added > 0 then write_marker(state.added, state.failed) else os.remove(JUST_ADDED) end
+-- Optional modules fall back to no-ops so a missing file cannot abort startup.
+local function optional(name, fallback)
+  local ok, mod = pcall(require, name)
+  if ok and type(mod) == "table" then return mod end
+  log.w("optional module " .. name .. " not loaded")
+  return fallback
 end
-
--- Applies changes in order. A reload is coming only if something was saved; with
--- no success the failure shows now, otherwise it rides in the post-reload message.
-local function apply_dictionary_changes(changes)
-  local state = { added = {}, failed = {} }
-  for _, c in ipairs(changes) do apply_dictionary_change(c, state) end
-  if #state.added == 0 and state.why then overlay.notice(state.why, 4) end
-end
-
-function M.save_dictionary_change(change)
-  if phase ~= "idle" then pending_dictionary[#pending_dictionary + 1] = change; return end
-  apply_dictionary_changes({ change })
-end
-
--- Watches the field after a paste for a hand-corrected word (dictate_learn.lua).
-local learn = require("dictate_learn")
+local learn = optional("dictate_learn", { configure = function() end, stop = function() end, watch = function() end })
 learn.configure(cfg.learn, { on_change = M.save_dictionary_change, log = log.i, dictionary = dictionary })
-M._learn = learn
-
--- All queued changes at once: the first write reloads Hammerspoon, so later ones would be lost.
-flush_dictionary_queue = function()
-  if #pending_dictionary == 0 then return end
-  local changes = pending_dictionary
-  pending_dictionary = {}
-  apply_dictionary_changes(changes)
-end
 
 local function open_console()
   hs.openConsole()
@@ -1261,8 +1197,15 @@ local function on_record_exit(seq, code, _, stderr)
   run_pipeline(path)
 end
 
+local chord_key_seq = 0 -- bumped whenever a chord key (retry, quick-add) is taken
 local function start_recording(quiet)
-  if not M._booted then play_sound("error"); return end -- spinner stays; see overlay.booting
+  if not M._booted then -- spinner stays; see overlay.booting
+    -- A mods-only hold may be Control+Option+D (allowed during boot): wait a beat for the key.
+    local seq = chord_key_seq
+    if quiet then later(0.4, function() if seq == chord_key_seq then play_sound("error") end end)
+    else play_sound("error") end
+    return
+  end
   if phase ~= "idle" then
     if not quiet then alert("Still processing") end
     return
@@ -1339,9 +1282,8 @@ end
 
 -- Trigger ---------------------------------------------------------------------
 -- Keys pressed with the hotkey mods: retry, and the dictionary quick-add box.
-local quickadd = require("dictate_quickadd")
-quickadd.configure(cfg.overlay, { on_change = M.save_dictionary_change })
-M._quickadd = quickadd
+local quickadd = optional("dictate_quickadd", { configure = function() end, open = function() end })
+quickadd.configure({ on_change = M.save_dictionary_change })
 M._chord_actions = {}
 if cfg.retry_key then M._chord_actions[cfg.retry_key] = function() M.retry_now() end end
 if cfg.quickadd_key then M._chord_actions[cfg.quickadd_key] = quickadd.open end
@@ -1393,12 +1335,12 @@ else
   for key, fn in pairs(M._chord_actions) do
     if hs.keycodes.map[key] then chord_keys[hs.keycodes.map[key]] = fn else log.w("no such chord key: " .. tostring(key)) end
   end
-  M._chord_keys = chord_keys
   M._key_tap = hs.eventtap.new({ hs.eventtap.event.types.keyDown }, function(ev)
     if phase == "recording" then discard = true end
     local action = chord_keys[ev:getKeyCode()]
     if action then
       if ev:getProperty(hs.eventtap.event.properties.keyboardEventAutorepeat) == 0 then
+        chord_key_seq = chord_key_seq + 1
         later(0, function() when_settled(action, 0) end)
       end
       return true -- the key was ours; do not type it into the focused app

@@ -515,7 +515,8 @@ function core.classify_edit(edit, dictionary)
   end
   -- A lone initial capital at the start of a sentence is just grammar, not a term.
   local capital = edit.sentence_start and new:sub(2):find("%u") or (not edit.sentence_start and new:find("%u"))
-  if capital or new:find("[%d%.%-_]") then return { kind = "term", term = new } end
+  -- (a lone "I" is not a term, hence #new >= 2)
+  if (capital and #new >= 2) or new:find("[%d%.%-_]") then return { kind = "term", term = new } end
   return nil
 end
 

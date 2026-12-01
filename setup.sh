@@ -46,7 +46,9 @@ fi
 
 echo "== Symlinks into $HS_DIR"
 mkdir -p "$HS_DIR"
-for f in paste.lua json.lua dictate_core.lua dictate_config.lua dictate_overlay.lua dictate_dictionary_store.lua dictate_learn.lua dictate_quickadd.lua dictate.lua; do
+# Only what init.lua and the dictation skill load by name: dictate.lua puts the repo's
+# hammerspoon/ dir on package.path, so its sibling modules need no symlink.
+for f in paste.lua dictate_dictionary_store.lua dictate.lua; do
   ln -sfn "$REPO/hammerspoon/$f" "$HS_DIR/$f"
 done
 

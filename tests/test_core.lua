@@ -514,6 +514,13 @@ test("classify_edit: mishearing for an existing term", function()
   eq(c2.term, "Claude", "canonical"); eq(c2.heard, "flawed", "stripped lower")
 end)
 
+test("classify_edit: a lone capital letter is not a term", function()
+  eq(core.classify_edit({ old = "i", new = "I", sentence_start = false }, dict), nil, "i -> I")
+  eq(core.classify_edit({ old = "a", new = "A", sentence_start = true }, dict), nil, "a -> A")
+  local c = core.classify_edit({ old = "zorblax", new = "Zorblax", sentence_start = false }, dict)
+  eq(c and c.term, "Zorblax", "longer capitalised word still offered")
+end)
+
 test("classify_edit: already listed or same word is nil", function()
   local d = { terms = { "Claude" }, replacements = {}, mishearings = { Claude = { "flawed" } } }
   eq(core.classify_edit({ old = "flawed", new = "Claude" }, d), nil, "listed")
