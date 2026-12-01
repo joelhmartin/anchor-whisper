@@ -144,12 +144,16 @@ local function play_sound(k)
 end
 load_sounds()
 
-local dictionary = { terms = {}, replacements = {} }
+local dictionary = { terms = {}, replacements = {}, mishearings = {} }
 do
-  local ok, d = pcall(require, "dictate_dictionary")
-  if ok and type(d) == "table" then
-    dictionary.terms = d.terms or {}
-    dictionary.replacements = d.replacements or {}
+  local okStore, store = pcall(require, "dictate_dictionary_store")
+  if okStore then
+    local ok, d = pcall(store.load, os.getenv("HOME") .. "/.hammerspoon/dictate_dictionary.lua")
+    if ok and type(d) == "table" then
+      dictionary.terms = d.terms or {}
+      dictionary.replacements = d.replacements or {}
+      dictionary.mishearings = d.mishearings or {}
+    end
   end
 end
 

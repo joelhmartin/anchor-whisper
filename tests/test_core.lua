@@ -418,5 +418,21 @@ test("API adapters keep newlines in the model output", function()
   eq(core.backends.gemini.parse('{"candidates":[{"content":{"parts":[{"text":"x\\r\\ny"}]},"finishReason":"STOP"}]}'), "x\ny")
 end)
 
+test("system prompt lists mishearings", function()
+  local p = core.build_system_prompt("BASE", { terms = { "Claude" }, replacements = {},
+    mishearings = { Claude = { "flawed", "clawed" } } })
+  assert(p:find("Claude", 1, true), "term present")
+  assert(p:find("flawed", 1, true), "heard word present")
+  assert(p:find("where the term makes sense", 1, true), "section copy present")
+  assert(p:find('- "flawed", "clawed" \u{2192} Claude', 1, true), "line format")
+end)
+
+test("system prompt omits the mishearing section when empty", function()
+  local p = core.build_system_prompt("BASE", { terms = { "Claude" }, replacements = {}, mishearings = {} })
+  assert(not p:find("often mishears", 1, true), "no section")
+  local q = core.build_system_prompt("BASE", { terms = {}, replacements = {} })
+  assert(not q:find("often mishears", 1, true), "no section without field")
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

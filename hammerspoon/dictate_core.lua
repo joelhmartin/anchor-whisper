@@ -216,6 +216,20 @@ function core.build_system_prompt(base, dictionary)
     for _, t in ipairs(terms) do lines[#lines + 1] = "- " .. t end
     parts[#parts + 1] = table.concat(lines, "\n")
   end
+  local mishearings = dictionary and dictionary.mishearings or {}
+  if next(mishearings) ~= nil then
+    local names = {}
+    for term in pairs(mishearings) do names[#names + 1] = term end
+    table.sort(names)
+    local lines = { "Mishearings", "",
+      "Speech recognition often mishears some of these terms as ordinary words. When one of the words below appears where the term makes sense in context (a tool, a product, a name being used, asked or talked about), write the term instead. When the ordinary word fits the sentence on its own meaning, keep it." }
+    for _, term in ipairs(names) do
+      local quoted = {}
+      for _, h in ipairs(mishearings[term]) do quoted[#quoted + 1] = '"' .. h .. '"' end
+      lines[#lines + 1] = "- " .. table.concat(quoted, ", ") .. " \u{2192} " .. term
+    end
+    parts[#parts + 1] = table.concat(lines, "\n")
+  end
   if next(replacements) ~= nil then
     local keys = {}
     for k in pairs(replacements) do keys[#keys + 1] = k end
