@@ -1586,16 +1586,7 @@ else
 end
 log.i("cleanup backend: " .. cleanup_label())
 
--- ~/.hammerspoon holds symlinks into the repo, and the watcher in init.lua
--- does not see edits to symlink targets. Watch the real directory so editing
--- the repo files reloads too.
-if module_dir and module_dir ~= os.getenv("HOME") .. "/.hammerspoon" then
-  M._src_watcher = hs.pathwatcher.new(module_dir, function(files)
-    for _, f in ipairs(files) do
-      if f:sub(-4) == ".lua" then hs.reload() return end
-    end
-  end):start()
-end
+-- The repo's .lua files are watched by init.lua (it must survive this file failing to load).
 
 -- Reload when the repo-root .env changes (backend/model/key settings).
 if REPO_ROOT then
