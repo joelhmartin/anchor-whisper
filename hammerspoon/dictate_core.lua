@@ -458,7 +458,12 @@ function core.find_edit(before, after, span_start, span_end)
     local n = count_words(w)
     if n < 1 or n > 3 then return nil end
   end
-  return { old = old, new = new }
+  -- Does the changed word open a sentence (field start, or after . ! ? or a newline)?
+  -- classify_edit uses it so a plain capital ("their" -> "There") is not a new term.
+  local i = start - 1
+  while i >= 1 and before:sub(i, i):find("^[ \t]") do i = i - 1 end
+  local sentence_start = i < 1 or before:sub(i, i):find("^[%.!%?\n]") ~= nil
+  return { old = old, new = new, sentence_start = sentence_start }
 end
 
 -- Where the dictated span sits after the field changed from `before` to `after`:
@@ -508,7 +513,9 @@ function core.classify_edit(edit, dictionary)
     end
     return { kind = "mishearing", term = term, heard = heard }
   end
-  if new:find("%u") or new:find("[%d%.%-_]") then return { kind = "term", term = new } end
+  -- A lone initial capital at the start of a sentence is just grammar, not a term.
+  local capital = edit.sentence_start and new:sub(2):find("%u") or (not edit.sentence_start and new:find("%u"))
+  if capital or new:find("[%d%.%-_]") then return { kind = "term", term = new } end
   return nil
 end
 

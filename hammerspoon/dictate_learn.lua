@@ -44,7 +44,7 @@ end
 local function read_value(el)
   if hs.eventtap.isSecureInputEnabled() then return nil end
   local total = el:attributeValue("AXNumberOfCharacters")
-  if type(total) == "number" and total > MAX_CHARS then return nil end
+  if type(total) ~= "number" or total > MAX_CHARS then return nil end -- unknown size: never fetch the value
   local v = el:attributeValue("AXValue")
   if type(v) ~= "string" or #v > MAX_CHARS * 4 then return nil end
   return v
@@ -89,11 +89,11 @@ local function poll(st)
   local edit = core.find_edit(st.baseline, value, st.s, st.e)
   local change = edit and core.classify_edit(edit, hooks.dictionary or {})
   if change then offer(change); return false end
-  -- Not an edit of the dictated text (a new sentence elsewhere, say). Keep
-  -- watching from the new state if the span is still intact; otherwise stop.
+  -- Not (yet) a usable edit. If the change was elsewhere, carry on from the new
+  -- state. If it touched the dictated text (a word deleted before its replacement
+  -- is typed), keep the original baseline so the finished edit is still seen.
   local s2, e2 = core.rebase_span(st.baseline, value, st.s, st.e)
-  if not s2 then return false end
-  st.baseline, st.s, st.e = value, s2, e2
+  if s2 then st.baseline, st.s, st.e = value, s2, e2 end
   return true
 end
 
