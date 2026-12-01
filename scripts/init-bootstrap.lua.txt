@@ -1,0 +1,37 @@
+-- >>> anchor-whisper bootstrap (managed by setup.sh; edit scripts/init-bootstrap.lua.txt in the repo, not this copy)
+-- Why this is inline text and not a required module: it must keep working while a repo
+-- file is half-edited. It installs the repo watcher FIRST (so fixing a broken file
+-- reloads Hammerspoon), then loads paste and dictate under xpcall with a visible notice.
+-- Outage this prevents: a syntax error in a repo module killed dictate.lua before its
+-- own watcher existed, and nothing reloaded for 2 hours (2026-12-01).
+do
+  local home = os.getenv("HOME")
+  local real = hs.fs.pathToAbsolute(home .. "/.hammerspoon/dictate.lua")
+  local repoDir = real and real:match("^(.*)/")
+  if repoDir and repoDir ~= home .. "/.hammerspoon" then
+    -- Global so it is not garbage-collected. Debounced: a multi-file save reloads once.
+    local debounce
+    dictateRepoWatcher = hs.pathwatcher.new(repoDir, function(files)
+      for _, f in ipairs(files) do
+        if f:sub(-4) == ".lua" then
+          if debounce then debounce:stop() end
+          debounce = hs.timer.doAfter(0.5, hs.reload)
+          return
+        end
+      end
+    end):start()
+  end
+
+  local function load(name)
+    local ok, res = xpcall(require, debug.traceback, name)
+    if ok then return res end
+    print(name .. " failed to load:\n" .. tostring(res))
+    pcall(function()
+      hs.notify.new({ title = "Dictation failed to load",
+        informativeText = (tostring(res):match("^[^\n]*") or "unknown error"):sub(1, 200) }):send()
+    end)
+  end
+  paste = load("paste") -- global: the date hotkeys above call paste.insert at press time
+  load("dictate")
+end
+-- <<< anchor-whisper bootstrap
