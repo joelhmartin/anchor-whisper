@@ -111,6 +111,34 @@ test("add_mishearing adds a second term into an existing mishearings table", fun
   os.remove(p)
 end)
 
+test("single-quoted existing mishearing key gets the new heard word", function()
+  local p = fixture("return {\n  terms = {\n    \"Claude\",\n  },\n  mishearings = {\n    ['Claude'] = { 'flawed' },\n  },\n}\n")
+  eq(store.add_mishearing(p, "Claude", "clawed"), true)
+  local m = store.load(p).mishearings.Claude
+  local set = {}
+  for _, h in ipairs(m) do set[h] = true end
+  eq(set.flawed and set.clawed, true, "both kept")
+  os.remove(p)
+end)
+
+test("an edit that does not take effect is a clean false and restores the file", function()
+  local p = fixture("return {\n  terms = {\n    \"Claude\",\n  },\n  mishearings = {\n    [ [=[Claude]=] ] = { 'flawed' },\n  },\n}\n")
+  local before = slurp(p)
+  local ok, why = store.add_mishearing(p, "Claude", "clawed")
+  eq(ok, false, "ok"); eq(type(why), "string", "why")
+  eq(slurp(p), before, "bytes restored")
+  os.remove(p)
+end)
+
+test("a block-commented terms decoy never reports a silent success", function()
+  local p = fixture("return {\n--[[\nterms = {\n]]\n  terms = {\n    \"A\",\n  },\n}\n")
+  local before = slurp(p)
+  local ok = store.add_term(p, "Gawlas")
+  if ok then eq(store.find_term(store.load(p), "Gawlas"), "Gawlas", "really inserted")
+  else eq(slurp(p), before, "restored") end
+  os.remove(p)
+end)
+
 test("load tolerates missing tables and unreadable files", function()
   local p = fixture("return { terms = { \"A\" } }\n")
   local d = store.load(p)

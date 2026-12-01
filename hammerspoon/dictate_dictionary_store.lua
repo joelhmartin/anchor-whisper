@@ -66,7 +66,8 @@ function M.find_term(dict, word)
 end
 
 -- Writes `text` to path after a .bak copy; restores the original bytes if it does not load.
-local function commit(path, original, text)
+-- `verify(dict)` (normalized) must return true or a short reason; it proves the edit took effect.
+local function commit(path, original, text, verify)
   if M._test_transform then text = M._test_transform(text) end
   local ok, err = write_file(path .. ".bak", original)
   if not ok then return false, "cannot write backup: " .. tostring(err) end
@@ -76,6 +77,11 @@ local function commit(path, original, text)
   if not d then
     write_file(path, original)
     return false, "dictionary would not load, restored: " .. tostring(lerr)
+  end
+  local vok, reason = verify(normalize(d))
+  if vok ~= true then
+    write_file(path, original)
+    return false, "edit did not take effect, restored: " .. tostring(reason)
   end
   return true
 end
@@ -103,8 +109,12 @@ local function add_heard_text(text, dict, term, heard)
     return text:sub(1, last - 1) .. block .. text:sub(last)
   end
   if key then
-    local out = insert_after_open(text, "%[%s*" .. q(key):gsub("%p", "%%%0") .. "%s*%]%s*=%s*{", entry, tbl_end)
-    if out then return out end
+    local spellings = { q(key) }
+    if not key:find("[\\'\n]") then spellings[2] = "'" .. key .. "'" end
+    for _, sp in ipairs(spellings) do
+      local out = insert_after_open(text, "%[%s*" .. sp:gsub("%p", "%%%0") .. "%s*%]%s*=%s*{", entry, tbl_end)
+      if out then return out end
+    end
   end
   return text:sub(1, tbl_end) .. "\n    [" .. q(term) .. "] = { " .. q(heard) .. " }," .. text:sub(tbl_end + 1)
 end
@@ -125,7 +135,9 @@ function M.add_term(path, term)
   if M.find_term(dict, term) then return false, "exists" end
   local text = add_term_text(original, term)
   if not text then return false, "no terms table found" end
-  return commit(path, original, text)
+  return commit(path, original, text, function(d)
+    return M.find_term(d, term) and true or "term not found after insert"
+  end)
 end
 
 function M.add_mishearing(path, term, heard)
@@ -148,7 +160,15 @@ function M.add_mishearing(path, term, heard)
   end
   text = add_heard_text(text, dict, canonical, heard)
   if not text then return false, "no place to insert mishearing" end
-  return commit(path, original, text)
+  return commit(path, original, text, function(d)
+    if not M.find_term(d, canonical) then return "term not found after insert" end
+    for k, l in pairs(d.mishearings) do
+      if k:lower() == canonical:lower() then
+        for _, h in ipairs(l) do if h == heard then return true end end
+      end
+    end
+    return "heard text not under the term after insert"
+  end)
 end
 
 return M
