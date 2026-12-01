@@ -41,6 +41,10 @@ return {
   -- context-free.
   context = { enabled = true, chars = 200 },
 
+  -- After a paste, watch the same field for a hand-corrected word and offer to add it
+  -- to the dictionary (dictate_learn.lua). Field text is never logged.
+  learn = { enabled = true, watch_s = 60, poll_s = 1, settle_s = 2, offer_s = 5 },
+
   rec_bin = brew_bin("rec"),
   whisper_model = home .. "/.local/share/whisper/ggml-large-v3-turbo.bin",
   -- Silero voice-activity model (setup.sh downloads it). With it, whisper

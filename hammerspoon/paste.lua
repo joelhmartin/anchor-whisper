@@ -39,6 +39,25 @@ function M.insert(text, opts)
   return true
 end
 
+-- The focused accessibility element and its frontmost app, or nil when there is
+-- none, secure input is on, or it is a password field. The 0.25 s timeout keeps a
+-- wedged app from stalling the event loop. Shared by context() and dictate_learn.
+-- Callers wrap it in pcall: AX calls can raise.
+function M.focused_element()
+  if hs.eventtap.isSecureInputEnabled() then return nil end
+  local ax = require("hs.axuielement")
+  local app = hs.application.frontmostApplication()
+  local el = ax.systemWideElement():attributeValue("AXFocusedUIElement")
+  if not el then
+    local ae = app and ax.applicationElement(app)
+    el = ae and ae:attributeValue("AXFocusedUIElement")
+  end
+  if not el then return nil end
+  el:setTimeout(0.25)
+  if el:attributeValue("AXSubrole") == "AXSecureTextField" then return nil end
+  return el, app
+end
+
 -- What surrounds the insertion point in the focused field, via the
 -- accessibility API: { before = <up to max_chars before the caret>,
 -- after = <up to max_chars after it> }, or nil when the focused element does
@@ -47,20 +66,9 @@ end
 -- instead of always starting a new one.
 function M.context(max_chars)
   max_chars = max_chars or 200
-  -- Same guard as insert(): a password field (or anything else holding
-  -- secure input) is never read.
-  if hs.eventtap.isSecureInputEnabled() then return nil end
   local ok, result = pcall(function()
-    local ax = require("hs.axuielement")
-    local app = hs.application.frontmostApplication()
-    local el = ax.systemWideElement():attributeValue("AXFocusedUIElement")
-    if not el then
-      local ae = app and ax.applicationElement(app)
-      el = ae and ae:attributeValue("AXFocusedUIElement")
-    end
+    local el, app = M.focused_element()
     if not el then return nil end
-    el:setTimeout(0.25) -- a wedged app must not stall the event tap
-    if el:attributeValue("AXSubrole") == "AXSecureTextField" then return nil end
     local range = el:attributeValue("AXSelectedTextRange")
     if type(range) ~= "table" or type(range.location) ~= "number" then return nil end
     local caret = range.location

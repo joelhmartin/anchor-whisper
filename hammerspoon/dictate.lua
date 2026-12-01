@@ -765,6 +765,11 @@ function M.save_dictionary_change(change)
   apply_dictionary_changes({ change })
 end
 
+-- Watches the field after a paste for a hand-corrected word (dictate_learn.lua).
+local learn = require("dictate_learn")
+learn.configure(cfg.learn, { on_change = M.save_dictionary_change, log = log.i, dictionary = dictionary })
+M._learn = learn
+
 -- All queued changes at once: the first write reloads Hammerspoon, so later ones would be lost.
 flush_dictionary_queue = function()
   if #pending_dictionary == 0 then return end
@@ -850,6 +855,8 @@ local function deliver(text, skip_done, gen)
     if not paste.insert(final, { restore = false }) then
       hs.pasteboard.setContents(final)
       alert("Copied to clipboard instead")
+    else
+      learn.watch(final)
     end
   end
   if not skip_done then
@@ -1260,6 +1267,7 @@ local function start_recording(quiet)
     if not quiet then alert("Still processing") end
     return
   end
+  learn.stop()
   discard = false
   rec_seq = rec_seq + 1
   run_gen = run_gen + 1 -- a new dictation retires the previous one's callbacks

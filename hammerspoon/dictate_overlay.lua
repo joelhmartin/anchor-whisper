@@ -498,6 +498,58 @@ function M.notice(msg, secs)
   end)
 end
 
+-- Offer panel -----------------------------------------------------------------
+-- "Add Gawlas?" with a countdown and an X, above the pill (where the failure
+-- panel sits). Expiry commits -- doing nothing means yes -- and the X cancels.
+-- Rebuilt on every offer; its ticker is a module local (see the header).
+local OFFER_W, OFFER_H = 250, 34
+local offerCanvas, offerTimer = nil, nil
+
+function M.dismiss_offer()
+  if offerTimer then offerTimer:stop(); offerTimer = nil end
+  if offerCanvas then offerCanvas:delete(); offerCanvas = nil end
+end
+
+function M.offer(msg, secs, on_commit)
+  if not cfg.enabled then return end
+  M.dismiss_offer() -- a new offer replaces the old one without committing it
+  local screen = hs.mouse.getCurrentScreen() or hs.screen.mainScreen()
+  if not screen then return end
+  local full = screen:fullFrame()
+  local pill_top = full.y + full.h - cfg.height - cfg.bottom_margin
+  offerCanvas = new_overlay_canvas(OFFER_W, OFFER_H, function(x)
+    if x > OFFER_W - 44 then M.dismiss_offer() end -- the X; the rest of the panel is inert
+  end)
+  offerCanvas:topLeft({ x = full.x + (full.w - OFFER_W) / 2, y = pill_top - OFFER_H - FAIL_GAP })
+  local deadline = hs.timer.secondsSinceEpoch() + (secs or 5)
+  local function frame()
+    local left = math.max(0, math.ceil(deadline - hs.timer.secondsSinceEpoch()))
+    offerCanvas:replaceElements({
+      { type = "rectangle", action = "fill", frame = { x = 0, y = 0, w = OFFER_W, h = OFFER_H },
+        roundedRectRadii = { xRadius = 10, yRadius = 10 },
+        fillColor = { red = 0.02, green = 0.02, blue = 0.02, alpha = 1.0 } },
+      { type = "text", text = msg, textSize = 13, textColor = { white = 0.95 },
+        textAlignment = "left", textLineBreak = "truncateTail",
+        frame = { x = 12, y = 8, w = OFFER_W - 84, h = 18 } },
+      { type = "text", text = tostring(left) .. "s", textSize = 12, textColor = { white = 0.55 },
+        textAlignment = "right", frame = { x = OFFER_W - 72, y = 9, w = 30, h = 16 } },
+      { type = "text", text = "✕", textSize = 15, textColor = { white = 1.0 },
+        textAlignment = "center", frame = { x = OFFER_W - 38, y = 6, w = 30, h = 22 } },
+    })
+  end
+  frame()
+  offerCanvas:show()
+  offerTimer = hs.timer.doEvery(0.25, function()
+    if not offerCanvas then return end
+    if hs.timer.secondsSinceEpoch() >= deadline then
+      M.dismiss_offer()
+      if on_commit then on_commit() end
+    else
+      frame()
+    end
+  end)
+end
+
 -- Cycles recording (fed a synthetic level ramp) -> processing -> done, for
 -- manual checks from the console.
 function M.demo()

@@ -398,4 +398,118 @@ function core.build_whisper_prompt(terms, max_chars)
   return table.concat(out, ", ")
 end
 
+-- Learning from hand edits -----------------------------------------------------
+-- All offsets are 1-based BYTE positions. Word chars are ASCII letters/digits
+-- and . - _ ', plus every multi-byte UTF-8 character except common typographic
+-- punctuation (quotes, dashes, ellipsis); the curly apostrophe stays a word char.
+local NON_WORD_UTF8 = {
+  ["“"] = true, ["”"] = true, ["„"] = true, ["–"] = true, ["—"] = true,
+  ["…"] = true, ["«"] = true, ["»"] = true,
+}
+
+local function is_cont(b) return b and b >= 0x80 and b <= 0xBF end
+
+local function is_word_at(str, i)
+  local b = str:byte(i)
+  if not b then return false end
+  if b < 0x80 then return str:sub(i, i):find("^[%w%.%-_']") ~= nil end
+  local j = i
+  while j > 1 and is_cont(str:byte(j)) do j = j - 1 end
+  local lead = str:byte(j)
+  local len = lead >= 0xF0 and 4 or lead >= 0xE0 and 3 or lead >= 0xC0 and 2 or 1
+  return not NON_WORD_UTF8[str:sub(j, j + len - 1)]
+end
+
+local function count_words(str)
+  local n, inside = 0, false
+  for i = 1, #str do
+    local w = is_word_at(str, i)
+    if w and not inside then n = n + 1 end
+    inside = w
+  end
+  return n
+end
+
+-- Which words did the owner replace? before/after are the whole field text;
+-- span_start..span_end is where the dictated text sat in `before`. Returns
+-- { old, new } (1-3 words each) or nil when the change is anything else: outside
+-- the dictated span, a pure append, too big, or no change.
+function core.find_edit(before, after, span_start, span_end)
+  if before == after then return nil end
+  local limit = math.min(#before, #after)
+  local p = 0
+  while p < limit and before:byte(p + 1) == after:byte(p + 1) do p = p + 1 end
+  local q = 0
+  while q < limit - p and before:byte(#before - q) == after:byte(#after - q) do q = q + 1 end
+  local start = p + 1
+  while start > 1 and is_cont(before:byte(start)) do start = start - 1 end -- never split a character
+  local bend, aend = #before - q, #after - q
+  while is_cont(before:byte(bend + 1)) do bend, aend = bend + 1, aend + 1 end
+  -- The raw change must sit inside the dictated span. An empty old side (pure
+  -- insertion) must also have the following byte inside it, so an append glued
+  -- to the end of the span is not mistaken for an edit of the last word.
+  if start < span_start or bend > span_end or (bend < start and start > span_end) then return nil end
+  while start > 1 and is_word_at(before, start - 1) do start = start - 1 end
+  while bend < #before and is_word_at(before, bend + 1) do bend, aend = bend + 1, aend + 1 end
+  if start < span_start or bend > span_end or bend < start or aend < start then return nil end
+  local old, new = before:sub(start, bend), after:sub(start, aend)
+  if old == new or #old > 40 or #new > 40 then return nil end
+  for _, w in ipairs({ old, new }) do
+    local n = count_words(w)
+    if n < 1 or n > 3 then return nil end
+  end
+  return { old = old, new = new }
+end
+
+-- Where the dictated span sits after the field changed from `before` to `after`:
+-- unchanged when the edit is wholly after it, shifted when wholly before it,
+-- nil when the edit touches it.
+function core.rebase_span(before, after, span_start, span_end)
+  local limit = math.min(#before, #after)
+  local p = 0
+  while p < limit and before:byte(p + 1) == after:byte(p + 1) do p = p + 1 end
+  local q = 0
+  while q < limit - p and before:byte(#before - q) == after:byte(#after - q) do q = q + 1 end
+  local bend = #before - q
+  if p + 1 > span_end then return span_start, span_end end
+  if bend < span_start then
+    local d = #after - #before
+    return span_start + d, span_end + d
+  end
+  return nil
+end
+
+local EDGE_QUOTES = { "“", "”", "‘", "’", "…" }
+
+local function strip_edges(s)
+  local prev
+  repeat
+    prev = s
+    s = s:gsub("^[%s%.,;:!%?\"'%(%)%[%]{}]+", ""):gsub("[%s%.,;:!%?\"'%(%)%[%]{}]+$", "")
+    for _, qc in ipairs(EDGE_QUOTES) do
+      if s:sub(1, #qc) == qc then s = s:sub(#qc + 1) end
+      if s:sub(-#qc) == qc then s = s:sub(1, #s - #qc) end
+    end
+  until s == prev
+  return s
+end
+
+-- Turns an edit into a dictionary change (same shape as dictate.save_dictionary_change
+-- takes), or nil when it is not worth offering.
+function core.classify_edit(edit, dictionary)
+  local old, new = strip_edges(edit.old or ""), strip_edges(edit.new or "")
+  if old == "" or new == "" or old == new then return nil end
+  local term = require("dictate_dictionary_store").find_term(dictionary, new)
+  if term then
+    local heard = old:lower()
+    if heard == term:lower() then return nil end
+    for _, h in ipairs((dictionary.mishearings or {})[term] or {}) do
+      if type(h) == "string" and h:lower() == heard then return nil end
+    end
+    return { kind = "mishearing", term = term, heard = heard }
+  end
+  if new:find("%u") or new:find("[%d%.%-_]") then return { kind = "term", term = new } end
+  return nil
+end
+
 return core

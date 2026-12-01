@@ -441,5 +441,96 @@ test("mishearing worked example appears only when mishearings exist", function()
   assert(not without:find("Quillorn", 1, true), "example absent")
 end)
 
+-- find_edit / classify_edit / rebase_span -------------------------------------
+
+local function whole(s) return 1, #s end
+
+test("find_edit: one-word swap", function()
+  local b = "I use flawed daily."
+  local s, e = whole(b)
+  local r = core.find_edit(b, "I use Claude daily.", s, e)
+  eq(r.old, "flawed", "old"); eq(r.new, "Claude", "new")
+end)
+
+test("find_edit: two-word name widens to the whole changed word", function()
+  local b = "call Gallus Family"
+  local s, e = whole(b)
+  local r = core.find_edit(b, "call Gawlas Family", s, e)
+  eq(r.old, "Gallus", "old"); eq(r.new, "Gawlas", "new")
+end)
+
+test("find_edit: change outside the span is nil", function()
+  local b = "First one. Second two."
+  local s = b:find("Second", 1, true)
+  eq(core.find_edit(b, "Firsty one. Second two.", s, #b), nil, "outside")
+end)
+
+test("find_edit: pure append after the span is nil", function()
+  local b = "I use flawed daily."
+  local s, e = whole(b)
+  eq(core.find_edit(b, b .. " More text here", s, e), nil, "append")
+  eq(core.find_edit(b, b .. "x", s, e), nil, "append glued")
+end)
+
+test("find_edit: more than three words replaced is nil", function()
+  local b = "alpha one two three four omega"
+  local s, e = whole(b)
+  eq(core.find_edit(b, "alpha w x y z omega", s, e), nil, "four words")
+end)
+
+test("find_edit: UTF-8 words stay whole", function()
+  local b = "the café uses flawed"
+  local s, e = whole(b)
+  local r = core.find_edit(b, "the café uses Claude", s, e)
+  eq(r.new, "Claude", "new")
+  local b2 = "the café uses Joel’s thing"
+  local r2 = core.find_edit(b2, "the café uses Joel’s Claude", 1, #b2)
+  eq(r2.old, "thing", "old after apostrophe word")
+  local r3 = core.find_edit(b2, "the café uses Joel’z thing", 1, #b2)
+  eq(r3.old, "Joel’s", "curly apostrophe word survives"); eq(r3.new, "Joel’z", "new")
+  -- é vs è share a lead byte: must not split the character
+  local r4 = core.find_edit("a café b", "a cafè b", 1, 8)
+  eq(r4.old, "café", "old"); eq(r4.new, "cafè", "new")
+end)
+
+test("find_edit: identical text is nil", function()
+  eq(core.find_edit("abc def", "abc def", 1, 7), nil, "same")
+end)
+
+test("rebase_span: edit after the span keeps it, edit before shifts it", function()
+  local s, e = core.rebase_span("hello world", "hello world and more", 1, 11)
+  eq(s, 1, "s"); eq(e, 11, "e")
+  s, e = core.rebase_span("hello world", "PRE hello world", 1, 11)
+  eq(s, 5, "s"); eq(e, 15, "e")
+  eq(core.rebase_span("hello world", "hello there", 1, 11), nil, "overlap")
+end)
+
+local dict = { terms = { "Claude", "Gawlas" }, replacements = {}, mishearings = {} }
+
+test("classify_edit: mishearing for an existing term", function()
+  local c = core.classify_edit({ old = "flawed", new = "Claude" }, dict)
+  eq(c.kind, "mishearing", "kind"); eq(c.term, "Claude", "term"); eq(c.heard, "flawed", "heard")
+  local c2 = core.classify_edit({ old = "Flawed.", new = "claude." }, dict)
+  eq(c2.term, "Claude", "canonical"); eq(c2.heard, "flawed", "stripped lower")
+end)
+
+test("classify_edit: already listed or same word is nil", function()
+  local d = { terms = { "Claude" }, replacements = {}, mishearings = { Claude = { "flawed" } } }
+  eq(core.classify_edit({ old = "flawed", new = "Claude" }, d), nil, "listed")
+  eq(core.classify_edit({ old = "claude", new = "Claude" }, dict), nil, "case only")
+end)
+
+test("classify_edit: common words are not proposed", function()
+  eq(core.classify_edit({ old = "their", new = "there" }, dict), nil, "their/there")
+end)
+
+test("classify_edit: capitalised or symbol-bearing words become terms", function()
+  local c = core.classify_edit({ old = "gallus", new = "Gawlas2" }, dict)
+  eq(c.kind, "term", "kind"); eq(c.term, "Gawlas2", "term")
+  c = core.classify_edit({ old = "whisper cpp", new = "whisper.cpp" }, dict)
+  eq(c.kind, "term", "kind"); eq(c.term, "whisper.cpp", "term")
+  eq(core.classify_edit({ old = "x", new = "plain" }, dict), nil, "lowercase plain")
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)
