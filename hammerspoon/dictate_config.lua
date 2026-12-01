@@ -24,6 +24,8 @@ return {
   -- audio now instead of waiting out a stuck transcription, or re-run the
   -- last failed recording when nothing is in flight.
   retry_key = "r",
+  -- Control+Option+D opens the box for typing a word into the dictionary.
+  quickadd_key = "d",
   min_hold_ms = 300,
 
   -- Wispr Flow-style floating pill (hammerspoon/dictate_overlay.lua) and the

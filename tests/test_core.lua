@@ -556,5 +556,21 @@ test("classify_edit: lone sentence-start capital is not a term", function()
   eq(c.kind, "mishearing", "mishearing unaffected")
 end)
 
+test("parse_quickadd", function()
+  local c = core.parse_quickadd("  Gawlas ")
+  eq(c.kind, "term", "kind"); eq(c.term, "Gawlas", "term")
+  for _, sep in ipairs({ ">", "->", "\u{2192}" }) do
+    c = core.parse_quickadd("flawed " .. sep .. " Claude")
+    eq(c.kind, "mishearing", sep); eq(c.term, "Claude", sep .. " term"); eq(c.heard, "flawed", sep .. " heard")
+  end
+  c = core.parse_quickadd("flawed>Claude")
+  eq(c.heard, "flawed", "no spaces")
+  for _, bad in ipairs({ "", "   ", "bad >", "> Word", " > ", string.rep("x", 61) }) do
+    local r, err = core.parse_quickadd(bad)
+    eq(r, nil, "rejects " .. #bad); eq(type(err), "string", "reason")
+  end
+  eq(core.parse_quickadd(string.rep("x", 60)).kind, "term", "60 ok")
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

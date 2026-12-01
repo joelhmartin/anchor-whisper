@@ -1338,10 +1338,18 @@ stop_recording = function()
 end
 
 -- Trigger ---------------------------------------------------------------------
+-- Keys pressed with the hotkey mods: retry, and the dictionary quick-add box.
+local quickadd = require("dictate_quickadd")
+quickadd.configure(cfg.overlay, { on_change = M.save_dictionary_change })
+M._quickadd = quickadd
+M._chord_actions = {}
+if cfg.retry_key then M._chord_actions[cfg.retry_key] = function() M.retry_now() end end
+if cfg.quickadd_key then M._chord_actions[cfg.quickadd_key] = quickadd.open end
 if cfg.hotkey.key then
   M._hotkey = hs.hotkey.bind(cfg.hotkey.mods, cfg.hotkey.key, function() start_recording(false) end, stop_recording)
-  if cfg.retry_key then
-    M._retry_hotkey = hs.hotkey.bind(cfg.hotkey.mods, cfg.retry_key, function() M.retry_now() end)
+  M._chord_hotkeys = {}
+  for key, fn in pairs(M._chord_actions) do
+    M._chord_hotkeys[#M._chord_hotkeys + 1] = hs.hotkey.bind(cfg.hotkey.mods, key, fn)
   end
 else
   -- Modifier-only hold: record while exactly cfg.hotkey.mods are down.
@@ -1368,24 +1376,28 @@ else
   -- Armed only while the chord is held; catches a real key (e.g. the
   -- Ctrl+Alt+Cmd+Shift+D date hotkey) that means this was a shortcut, not
   -- dictation.
-  -- The retry key is handled here rather than as an hs.hotkey because holding
-  -- the mods alone starts a recording when idle: that recording has to be
-  -- thrown away, and the retry can only start once it has wound down.
-  local retry_code = cfg.retry_key and hs.keycodes.map[cfg.retry_key]
-  local function retry_when_settled(tries)
+  -- The retry and quick-add keys are handled here rather than as hs.hotkeys
+  -- because holding the mods alone starts a recording when idle: that
+  -- recording has to be thrown away, and the action can only start once it
+  -- has wound down.
+  local function when_settled(fn, tries)
     -- The thrown-away recording ends when the mods are let go; 10s covers
-    -- any plausible hold without leaving a retry armed indefinitely.
+    -- any plausible hold without leaving an action armed indefinitely.
     if phase == "recording" and tries < 200 then
-      later(0.05, function() retry_when_settled(tries + 1) end)
+      later(0.05, function() when_settled(fn, tries + 1) end)
       return
     end
-    M.retry_now()
+    fn()
   end
+  local chord_keys = {}
+  for key, fn in pairs(M._chord_actions) do chord_keys[hs.keycodes.map[key]] = fn end
+  M._chord_keys = chord_keys
   M._key_tap = hs.eventtap.new({ hs.eventtap.event.types.keyDown }, function(ev)
     if phase == "recording" then discard = true end
-    if retry_code and ev:getKeyCode() == retry_code then
+    local action = chord_keys[ev:getKeyCode()]
+    if action then
       if ev:getProperty(hs.eventtap.event.properties.keyboardEventAutorepeat) == 0 then
-        later(0, function() retry_when_settled(0) end)
+        later(0, function() when_settled(action, 0) end)
       end
       return true -- the key was ours; do not type it into the focused app
     end

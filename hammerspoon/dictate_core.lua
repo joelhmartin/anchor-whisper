@@ -519,4 +519,23 @@ function core.classify_edit(edit, dictionary)
   return nil
 end
 
+-- Parses what the quick-add box was given: "Word" is a term, "heard > Word"
+-- (also "->" or the arrow glyph) is a mishearing. Returns a change in the shape
+-- dictate.save_dictionary_change takes, or nil plus a short reason to show inline.
+function core.parse_quickadd(s)
+  s = (s or ""):match("^%s*(.-)%s*$")
+  if s == "" then return nil, "Type a word" end
+  if #s > 60 then return nil, "Too long (60 max)" end
+  local heard, term
+  for _, sep in ipairs({ "\u{2192}", "->", ">" }) do
+    local a, b = s:find(sep, 1, true)
+    if a then
+      heard, term = s:sub(1, a - 1):match("^%s*(.-)%s*$"), s:sub(b + 1):match("^%s*(.-)%s*$")
+      if heard == "" or term == "" then return nil, "Both sides needed" end
+      return { kind = "mishearing", term = term, heard = heard }
+    end
+  end
+  return { kind = "term", term = s }
+end
+
 return core
