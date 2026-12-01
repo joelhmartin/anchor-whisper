@@ -70,7 +70,7 @@ end
 -- text via temp file + rename, so the file changes exactly once and never half-written (the
 -- config watcher reloads Hammerspoon on every change, so a rejected edit must not touch it).
 -- Returns true, or false + a message + a fixed class ("would not load" | "did not take effect"
--- | "io error") that is safe to log: the message can quote dictionary text, the class cannot.
+-- | "invalid input" | "io error") that is safe to log: the message can quote dictionary text, the class cannot.
 local function commit(path, original, text, verify)
   if M._test_transform then text = M._test_transform(text) end
   local d, lerr = load_text(text, path)
@@ -129,12 +129,12 @@ end
 
 function M.add_term(path, term)
   term = type(term) == "string" and term:match("^%s*(.-)%s*$") or ""
-  if term == "" then return false, "empty term" end
+  if term == "" then return false, "empty term", "invalid input" end
   local original, dict, err, class = prepare(path)
   if not original then return false, err, class end
   if M.find_term(dict, term) then return false, "exists", "exists" end
   local text = add_term_text(original, term)
-  if not text then return false, "no terms table found", "would not load" end
+  if not text then return false, "no terms table found", "did not take effect" end
   return commit(path, original, text, function(d)
     return M.find_term(d, term) and true or "term not found after insert"
   end)
@@ -143,14 +143,14 @@ end
 function M.add_mishearing(path, term, heard)
   term = type(term) == "string" and term:match("^%s*(.-)%s*$") or ""
   heard = type(heard) == "string" and heard:match("^%s*(.-)%s*$"):lower() or ""
-  if term == "" or heard == "" then return false, "empty term or heard text" end
+  if term == "" or heard == "" then return false, "empty term or heard text", "invalid input" end
   local original, dict, err, class = prepare(path)
   if not original then return false, err, class end
   local canonical = M.find_term(dict, term)
   local text = original
   if not canonical then
     text = add_term_text(text, term)
-    if not text then return false, "no terms table found", "would not load" end
+    if not text then return false, "no terms table found", "did not take effect" end
     canonical = term
   end
   for k, list_ in pairs(dict.mishearings) do
@@ -159,7 +159,7 @@ function M.add_mishearing(path, term, heard)
     end
   end
   text = add_heard_text(text, dict, canonical, heard)
-  if not text then return false, "no place to insert mishearing", "would not load" end
+  if not text then return false, "no place to insert mishearing", "did not take effect" end
   return commit(path, original, text, function(d)
     if not M.find_term(d, canonical) then return "term not found after insert" end
     for k, l in pairs(d.mishearings) do
