@@ -34,6 +34,15 @@ The module lives in this repo at `~/Developer/anchor-whisper` and is symlinked
 into `~/.hammerspoon`. `setup.sh` creates those symlinks, so re-run it after
 moving the repo.
 
+Hotkeys:
+
+| Keys | Action |
+| --- | --- |
+| Hold Control+Option | Record; release to transcribe and paste |
+| Control+Option+R | Retry the last transcription |
+| Control+Option+D | Quick-add box: type `Word` or `heard > Word`, Enter saves, Esc closes |
+| Ctrl+Option+Command+D / +Shift / +T | Date hotkeys (in `init.lua`) |
+
 ## Always on
 
 Hammerspoon launches at login (`hs.autoLaunch(true)` in `~/.hammerspoon/init.lua`).
@@ -272,6 +281,23 @@ missing). Saving it reloads Hammerspoon. `terms` are given to Whisper as a
 spelling hint and to the cleanup model as a vocabulary list for phonetic
 near-misses. Entries under `replacements` are applied verbatim after cleanup.
 The file is never committed.
+
+`mishearings` map a term to what Whisper tends to hear instead, for example
+`mishearings = { Claude = { "flawed", "clawed" } }` (lowercase). Cleanup swaps
+a heard phrase for the term only where the term fits the sentence.
+
+**Learning toast.** After a dictation, if you hand-replace a word, a toast offers
+"Add X?" (a new term) or "Learn: heard → Term?" (a mishearing) with a 5 second
+countdown. Letting it run out saves; the X cancels. Only words with a capital,
+digit, `.`, `-` or `_` are offered as new terms. It works where the app exposes
+the field to accessibility, and never reads secure fields.
+
+**Quick add.** Control+Option+D opens a small box: type `Word`, or `heard > Word`,
+Enter saves, Esc closes. The Claude `dictation-dictionary` skill writes through
+the same store module.
+
+Any dictionary save reloads Hammerspoon. A spinner shows for about 2 seconds,
+recording is refused meanwhile, then the app shows "Added X".
 
 ## Debugging
 
