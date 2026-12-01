@@ -560,12 +560,51 @@ local function probe(entry, deadline)
   end)
 end
 
+local SERVER_ERR_FILE = LOG_DIR .. "/whisper-server.err"
+local SERVER_ERR_KEEP = 256 * 1024
+
+local function sh_quote(text)
+  return "'" .. tostring(text):gsub("'", "'\\''") .. "'"
+end
+
+-- Last n bytes of the server's stderr file, for the exit log line.
+local function server_err_tail(n)
+  local fh = io.open(SERVER_ERR_FILE, "rb")
+  if not fh then return "" end
+  local size = fh:seek("end")
+  fh:seek("set", math.max(0, size - n))
+  local text = fh:read("a") or ""
+  fh:close()
+  return text
+end
+
+-- The file is append-only across servers; trim it once per Hammerspoon start
+-- so it cannot grow forever.
+do
+  local attrs = hs.fs.attributes(SERVER_ERR_FILE)
+  if attrs and attrs.size > SERVER_ERR_KEEP then
+    hs.execute(string.format("/usr/bin/tail -c %d %s > %s.tmp && /bin/mv %s.tmp %s",
+      SERVER_ERR_KEEP, sh_quote(SERVER_ERR_FILE), sh_quote(SERVER_ERR_FILE),
+      sh_quote(SERVER_ERR_FILE), sh_quote(SERVER_ERR_FILE)))
+  end
+end
+
 start_server = function(port)
   local entry = { port = port }
   local args = whisper_model_args()
   for _, a in ipairs({ "--host", "127.0.0.1", "--port", tostring(port) }) do args[#args + 1] = a end
-  entry.task = hs.task.new(cfg.whisper_server_bin, function(code, _, stderr)
-    log.w(string.format("whisper-server (port %d) exited (code %s): %s", port, tostring(code), oneline(stderr, 160)))
+  -- hs.task never drains a child's stderr pipe, and whisper-server writes
+  -- ~1.6 KB of it per /inference. At ~64 KB (request ~40) the pipe is full and
+  -- the server blocks in write(2) mid-request: "/" still answers, /inference
+  -- hangs, SIGTERM is ignored. So stderr goes to a file instead; `exec` keeps
+  -- the server as this shell's pid, so task:pid() and the comm check in reap()
+  -- still describe whisper-server itself.
+  local cmd = "exec " .. sh_quote(cfg.whisper_server_bin)
+  for _, a in ipairs(args) do cmd = cmd .. " " .. sh_quote(a) end
+  cmd = cmd .. " >>" .. sh_quote(SERVER_ERR_FILE) .. " 2>&1"
+  entry.task = hs.task.new("/bin/sh", function(code)
+    log.w(string.format("whisper-server (port %d) exited (code %s): %s", port, tostring(code),
+      oneline(server_err_tail(300), 300)))
     local was_pending = (whisper.pending == entry)
     if was_pending then whisper.pending = nil end
     if whisper.active ~= entry then
@@ -587,7 +626,7 @@ start_server = function(port)
     else
       log.e("whisper-server keeps dying; using whisper-cli until 'Restart Whisper server'")
     end
-  end, args)
+  end, { "-c", cmd })
   entry.task:setEnvironment(child_env())
   if not entry.task:start() then
     log.e("could not start whisper-server at " .. cfg.whisper_server_bin)
@@ -1289,12 +1328,10 @@ end
 -- being tested is whether the endpoint answers at all.
 -- The probe clip must contain real speech. A silent one is useless here: VAD
 -- short-circuits it, so the request returns in ~0.03s against ~0.50s for real
--- audio and the 1.6 GB decoder is never touched. That blinded the check twice
--- over -- a server whose decoder was unwell passed happily, and the decoder's
--- pages were left cold between dictations, so under this machine's memory
--- pressure they were evicted and the next real dictation had to fault them
--- back from disk. That is what the 30-minute failure clock in the log was:
--- 0.6s transcriptions turning into 16s timeouts.
+-- audio and the 1.6 GB decoder is never touched, and a server whose decoder
+-- was unwell would pass happily. (An earlier theory blamed decoder pages being
+-- evicted under memory pressure; the real cause of the 30-40 daily failures
+-- was the unread stderr pipe filling up -- see start_server.)
 local SILENT_WAV = hs.fs.temporaryDirectory() .. "dictate-health.wav"
 local SPEECH_WAV = module_dir and hs.fs.pathToAbsolute(module_dir .. "/../tests/fixtures/sample.wav")
 local HEALTH_WAV = SPEECH_WAV or SILENT_WAV

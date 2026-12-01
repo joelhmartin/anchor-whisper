@@ -68,13 +68,9 @@ return {
   -- just "/". A wedged server passes the readiness probe forever; this one
   -- asks it to transcribe 200ms of silence and restarts it if it cannot.
   -- 0 disables it.
-  -- 30s, not minutes: a probe costs about 0.05s, so this is a ~0.2% duty
-  -- cycle, and two wedges 90 minutes apart on 2026-09-17 showed that a longer
-  -- interval just means the user finds the wedge before the probe does.
-  -- The probe transcribes a real speech clip (~0.5s of work), so it doubles as
-  -- the thing that keeps the decoder's pages resident between dictations. 60s
-  -- is a ~0.8% duty cycle and comfortably inside the window in which those
-  -- pages were being evicted.
+  -- The probe transcribes a real speech clip (~0.5s of work), a ~0.8% duty
+  -- cycle at 60s, which is frequent enough that a wedge is found before the
+  -- user finds it.
   whisper_health_every_s = 60,
 
   -- Recordings that never became text, kept so they can be retried. Retry is
