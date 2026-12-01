@@ -431,6 +431,73 @@ function M.failed(msg, retryable)
   end)
 end
 
+-- Boot spinner and notice ---------------------------------------------------
+-- booting(): the pill's footprint, but a rotating ring of dots instead of bars
+-- or the processing ripple, so "starting up" never looks like a dictation.
+-- Its own canvas (rebuilt on every show, per the header) so the recording pill
+-- is untouched. notice(): a neutral panel where the failure panel sits.
+local bootCanvas, bootTimer = nil, nil
+local noticeCanvas, noticeTimer = nil, nil
+
+function M.boot_done()
+  if bootTimer then bootTimer:stop(); bootTimer = nil end
+  if bootCanvas then bootCanvas:delete(); bootCanvas = nil end
+end
+
+function M.booting()
+  if not cfg.enabled then return end
+  M.boot_done()
+  local screen = hs.mouse.getCurrentScreen() or hs.screen.mainScreen()
+  if not screen then return end
+  local full = screen:fullFrame()
+  bootCanvas = new_overlay_canvas(cfg.width, cfg.height)
+  bootCanvas:topLeft({
+    x = full.x + (full.w - cfg.width) / 2,
+    y = full.y + full.h - cfg.height - cfg.bottom_margin,
+  })
+  local dots, radius, t0 = 8, 7, hs.timer.secondsSinceEpoch()
+  local function frame()
+    local head = ((hs.timer.secondsSinceEpoch() - t0) * 9) % dots
+    local els = { pill_element() }
+    for i = 0, dots - 1 do
+      local a = 2 * math.pi * i / dots
+      local fade = 1 - (((head - i) % dots) / dots) * 0.8
+      els[#els + 1] = { type = "circle", action = "fill",
+        center = { x = cfg.width / 2 + radius * math.cos(a), y = cfg.height / 2 + radius * math.sin(a) },
+        radius = 1.6, fillColor = { white = 1.0, alpha = fade } }
+    end
+    bootCanvas:replaceElements(els)
+  end
+  frame()
+  bootCanvas:show()
+  bootTimer = hs.timer.doEvery(0.06, function() if bootCanvas then frame() end end)
+end
+
+function M.notice(msg, secs)
+  if not cfg.enabled then return end
+  if noticeTimer then noticeTimer:stop(); noticeTimer = nil end
+  if noticeCanvas then noticeCanvas:delete(); noticeCanvas = nil end
+  local screen = hs.mouse.getCurrentScreen() or hs.screen.mainScreen()
+  if not screen then return end
+  local full = screen:fullFrame()
+  local pill_top = full.y + full.h - cfg.height - cfg.bottom_margin
+  local h = 34
+  noticeCanvas = new_overlay_canvas(FAIL_W, h)
+  noticeCanvas:topLeft({ x = full.x + (full.w - FAIL_W) / 2, y = pill_top - h - FAIL_GAP })
+  noticeCanvas:replaceElements({
+    { type = "rectangle", action = "fill", frame = { x = 0, y = 0, w = FAIL_W, h = h },
+      roundedRectRadii = { xRadius = 10, yRadius = 10 },
+      fillColor = { red = 0.02, green = 0.02, blue = 0.02, alpha = 1.0 } },
+    { type = "text", text = msg, textSize = 13, textColor = { white = 0.95 },
+      textAlignment = "center", frame = { x = 6, y = 8, w = FAIL_W - 12, h = 18 } },
+  })
+  noticeCanvas:show()
+  noticeTimer = hs.timer.doAfter(secs or 2.5, function()
+    noticeTimer = nil
+    if noticeCanvas then noticeCanvas:delete(); noticeCanvas = nil end
+  end)
+end
+
 -- Cycles recording (fed a synthetic level ramp) -> processing -> done, for
 -- manual checks from the console.
 function M.demo()

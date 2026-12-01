@@ -103,6 +103,7 @@ end
 -- Wispr Flow-style floating pill; see dictate_overlay.lua.
 local overlay = require("dictate_overlay")
 overlay.configure(cfg.overlay)
+overlay.booting() -- spinner until the first whisper-server adopt() (see M._booted)
 
 -- Cleanup backend resolution: <repo>/.env > dictate_local > dictate_config.
 local CLEANUP
@@ -525,6 +526,8 @@ local function retire(entry)
   later(2, function() reap(entry, 1) end)
 end
 
+local JUST_ADDED = os.getenv("HOME") .. "/.local/share/dictate/just-added"
+
 local function adopt(entry)
   local old = whisper.active
   whisper.active = entry
@@ -532,6 +535,15 @@ local function adopt(entry)
   whisper.attempts = 0
   log.i("whisper-server ready on port " .. entry.port)
   if old and old ~= entry then retire(old) end
+  if not M._booted then
+    M._booted = true
+    overlay.boot_done()
+    local f = io.open(JUST_ADDED, "r")
+    if f then
+      local word = f:read("*l"); f:close(); os.remove(JUST_ADDED)
+      if word and word ~= "" then overlay.notice("Added " .. word, 2.5) end
+    end
+  end
 end
 
 -- A 200 on the target port is not proof this entry's own process answered it:
@@ -671,6 +683,8 @@ local cancel_hotkey
 -- timer's.
 local stuck_timer = nil
 
+local flush_dictionary_queue -- defined below set_phase; runs queued dictionary saves at idle
+
 local function set_phase(p)
   phase = p
   if menubar then menubar:setTitle(GLYPH[p] or GLYPH.idle) end
@@ -688,10 +702,41 @@ local function set_phase(p)
     end)
   elseif p == "idle" then
     overlay.hide() -- no-op while a done()/error() flash is in progress
+    flush_dictionary_queue()
   end
   -- Recording has no branch here on purpose: the pill and the start sound
   -- are delayed by min_hold_ms (see start_recording) so a quick date-hotkey
   -- tap does not flicker or chirp.
+end
+
+-- Saving the dictionary reloads Hammerspoon (configWatcher), which would kill an
+-- in-flight dictation, so a change made mid-dictation waits for idle.
+-- change = { kind = "term", term } | { kind = "mishearing", term, heard }
+local pending_dictionary = {}
+local function apply_dictionary_change(change)
+  local store = require("dictate_dictionary_store")
+  local path = os.getenv("HOME") .. "/.hammerspoon/dictate_dictionary.lua"
+  hs.execute("mkdir -p '" .. JUST_ADDED:match("^(.*)/") .. "'")
+  local f = io.open(JUST_ADDED, "w")
+  if f then f:write(change.term, "\n"); f:close() end
+  local ok, why
+  if change.kind == "mishearing" then ok, why = store.add_mishearing(path, change.term, change.heard)
+  else ok, why = store.add_term(path, change.term) end
+  if ok then log.i("dictionary: added " .. change.term); return end
+  os.remove(JUST_ADDED) -- no reload is coming; don't let a later one show a stale "Added"
+  log.w("dictionary save failed: " .. tostring(why))
+  overlay.notice(why == "exists" and (change.term .. " is already in your dictionary")
+    or ("Could not save: " .. tostring(why)), 4)
+end
+
+function M.save_dictionary_change(change)
+  if phase ~= "idle" then pending_dictionary[#pending_dictionary + 1] = change; return end
+  apply_dictionary_change(change)
+end
+
+flush_dictionary_queue = function()
+  -- All at once: the first write reloads Hammerspoon, so a later one would be lost.
+  while #pending_dictionary > 0 do apply_dictionary_change(table.remove(pending_dictionary, 1)) end
 end
 
 local function open_console()
@@ -1176,6 +1221,7 @@ local function on_record_exit(seq, code, _, stderr)
 end
 
 local function start_recording(quiet)
+  if not M._booted then play_sound("error"); return end -- spinner stays; see overlay.booting
   if phase ~= "idle" then
     if not quiet then alert("Still processing") end
     return
