@@ -12,4 +12,9 @@ return {
   replacements = {
     ["my email"] = "you@example.com",
   },
+  -- What Whisper tends to hear instead of a term: ["Term"] = { "heard", ... } (lowercase).
+  -- Learned automatically; you can also edit by hand.
+  mishearings = {
+    ["Hammerspoon"] = { "hammer spoon" },
+  },
 }
