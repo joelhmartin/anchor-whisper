@@ -222,7 +222,7 @@ function core.build_system_prompt(base, dictionary)
     for term in pairs(mishearings) do names[#names + 1] = term end
     table.sort(names)
     local lines = { "Mishearings", "",
-      "Speech recognition often mishears some of these terms as ordinary words. When one of the words below appears where the term makes sense in context (a tool, a product, a name being used, asked or talked about), write the term instead. When the ordinary word fits the sentence on its own meaning, keep it." }
+      "Speech recognition often mishears some of these terms as ordinary words. When one of the words below appears where the term makes sense in context (a tool, a product, a name being used, asked or talked about), write the term instead. When the ordinary word fits the sentence on its own meaning, keep it. An adjective, or a word describing something's quality, is the ordinary word, not the term. So is a word that follows \"the\", \"a\" or \"an\", or sits in a common phrase: the term is used as a name, on its own, as the thing being used, asked, told or talked to.\n\nExample with an invented term (never copy words from examples): if \"Quillorn\" is heard as \"pillow\", then \"ask pillow to draft the summary\" becomes \"ask Quillorn to draft the summary\", while \"she rested on the pillow\" stays unchanged." }
     for _, term in ipairs(names) do
       local quoted = {}
       for _, h in ipairs(mishearings[term]) do quoted[#quoted + 1] = '"' .. h .. '"' end

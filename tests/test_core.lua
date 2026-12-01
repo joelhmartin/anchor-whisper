@@ -434,5 +434,12 @@ test("system prompt omits the mishearing section when empty", function()
   assert(not q:find("often mishears", 1, true), "no section without field")
 end)
 
+test("mishearing worked example appears only when mishearings exist", function()
+  local with = core.build_system_prompt("BASE", { terms = {}, replacements = {}, mishearings = { Claude = { "flawed" } } })
+  assert(with:find("Quillorn", 1, true) and with:find("a word describing something's quality", 1, true), "example present")
+  local without = core.build_system_prompt("BASE", { terms = { "Claude" }, replacements = {}, mishearings = {} })
+  assert(not without:find("Quillorn", 1, true), "example absent")
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)
